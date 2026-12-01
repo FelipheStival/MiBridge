@@ -1,0 +1,15 @@
+.git
+.superpowers
+**/.DS_Store
+**/node_modules
+**/target
+dist
+dist-app
+dist-docker
+src-tauri/gen
+third_party
+logs
+data
+**/*.log
+**/*.key
+**/.env*

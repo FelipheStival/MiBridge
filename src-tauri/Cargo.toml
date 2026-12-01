@@ -1,0 +1,36 @@
+[package]
+name = "relogio-mac"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+
+[lib]
+name = "relogio_mac_lib"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+prost-build = "0.14"
+protox = "0.9"
+cc = "1"
+
+[dependencies]
+tauri = { version = "2", features = ["macos-private-api", "tray-icon"] }
+tauri-plugin-notification = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+prost = "0.14"
+aes = "0.8"
+ccm = "0.5"
+ctr = "0.9"
+hmac = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+keyring = { version = "3", features = ["apple-native"] }
+chrono = "0.4"
+sys-locale = "0.3"
+sha1 = "0.10"
+base64 = "0.22"
+ureq = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+window-vibrancy = "0.8"

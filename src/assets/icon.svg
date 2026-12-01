@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3a3b42"/>
+      <stop offset="1" stop-color="#111114"/>
+    </linearGradient>
+  </defs>
+  <!-- grade de ícones do macOS: quadrado arredondado de 824 px com 100 px de margem -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <!-- pulseira -->
+  <path fill="#6b6d76" d="M392 190h240l22 150H370z"/>
+  <path fill="#6b6d76" d="M370 684h284l-22 150H392z"/>
+  <!-- coroa -->
+  <rect x="735" y="466" width="46" height="92" rx="20" fill="#d7d8dd"/>
+  <!-- caixa e mostrador -->
+  <circle cx="512" cy="512" r="242" fill="#f4f4f5"/>
+  <circle cx="512" cy="512" r="194" fill="#121215"/>
+  <!-- batimento -->
+  <path fill="none" stroke="#ff5a5f" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"
+        d="M366 512h72l30-52 46 142 42-186 34 96h68"/>
+</svg>
