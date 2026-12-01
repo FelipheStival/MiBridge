@@ -17,7 +17,7 @@ export function PopoverFooter() {
     <footer>
       <button
         onClick={toggle}
-        title={!idle ? "Encerrar a conexão com o relógio" : saved ? "Conectar ao relógio e baixar os dados" : "Abrir o app para adicionar um relógio"}
+        title={!idle ? "Encerrar a conexão e apagar os logs e o histórico com mais de 7 dias" : saved ? "Conectar ao relógio e baixar os dados" : "Abrir o app para adicionar um relógio"}
       >
         {idle ? "Sincronizar" : "Desconectar"}
       </button>

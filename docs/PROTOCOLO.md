@@ -1,4 +1,7 @@
-# Protocolo Xiaomi SPP (Redmi Watch 5 Lite)
+# Protocolo Xiaomi SPP
+
+Usado pelos relógios e pulseiras compatíveis. Os exemplos e as versões de arquivo citados aqui
+foram conferidos no Redmi Watch 5 Lite.
 
 Referência: Gadgetbridge, commit `e5507037` (2026-11-29). Caminhos relativos a
 `app/src/main/java/nodomain/freeyourgadget/gadgetbridge/`; `X/` = `service/devices/xiaomi/`.

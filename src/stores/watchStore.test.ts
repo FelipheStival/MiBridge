@@ -117,6 +117,48 @@ describe("watch store", () => {
     expect(store().spo2.map((r) => r.value)).toEqual([99, 97, 96]);
   });
 
+  it("follows an update asked by the user until the data arrives", () => {
+    store().apply({ kind: "status", state: "authenticated", error: null });
+    store().startUpdate();
+    // the quiet reconnection reports only its end: that is not the data yet
+    store().apply({ kind: "status", state: "authenticated", error: null });
+    expect(store().update).toBe("running");
+    store().apply({ kind: "updated" });
+    expect(store().update).toBe("done");
+    store().endUpdate("idle");
+    expect(store().update).toBe("idle");
+  });
+
+  it("reports a failed update and ignores confirmations nobody waits for", () => {
+    for (const event of [
+      { kind: "status", state: "negotiating", error: "Não consegui reconectar" },
+      { kind: "status", state: "disconnected", error: null },
+    ] as const) {
+      store().startUpdate();
+      store().apply(event);
+      expect(store().update).toBe("failed");
+    }
+    store().endUpdate("idle");
+    store().apply({ kind: "updated" });
+    expect(store().update).toBe("idle");
+  });
+
+  it("drops old readings and the in-memory log after a cleaning", () => {
+    store().apply({ kind: "day", ...day(noon(10), 5) });
+    store().apply({ kind: "day", ...day(noon(30), 100) });
+    store().apply({ kind: "sleep", ...night(noon(10), 300) });
+    store().apply({ kind: "sleep", ...night(noon(29), 400) });
+    store().apply({ kind: "spo2", timestamp: noon(10), value: 95 });
+    store().apply({ kind: "spo2", timestamp: noon(30), value: 97 });
+    store().apply({ kind: "log", time: "10:00", text: "x" });
+    store().apply({ kind: "pruned", before: noon(23) });
+    expect(store().days.map((d) => d.steps)).toEqual([100]);
+    expect(store().nights.map((n) => n.total)).toEqual([400]);
+    expect(store().spo2.map((r) => r.value)).toEqual([97]);
+    expect(store().log).toEqual([]);
+    expect(store().rows).toEqual([]);
+  });
+
   it("keeps the longest version of each night, newest first", () => {
     for (const item of [night(1000, 300), night(5000, 100), night(1000, 500), night(1000, 200)])
       store().apply({ kind: "sleep", ...item });

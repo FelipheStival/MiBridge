@@ -16,6 +16,8 @@ digitada na página da Xiaomi; o app não a vê nem grava a sessão. É um acess
 
 ## Apagar
 
+**Desconectar** apaga os logs de sessão e o histórico com mais de 7 dias deste Mac.
+
 **Remover**, no painel do relógio, apaga a chave, o histórico baixado, os logs e as notificações.
 Regras de alarme, o pareamento no macOS e avisos já entregues à Central de Notificações ficam.
 

@@ -12,7 +12,7 @@ use std::io::Write;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -20,6 +20,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use bt::BtEvent;
 use protocol::activity::FileId;
 use protocol::crypto::parse_auth_key;
+use protocol::schedule::Schedule;
 use protocol::{daily, pb, sleep};
 use protocol::session::{self, hex, Output, Phase, Session};
 
@@ -68,6 +69,10 @@ enum UiEvent {
         spo2_avg: Option<u32>,
     },
     Device { model: String, firmware: String, serial: String },
+    /// Old data was deleted: everything from before `before` and the log.
+    Pruned { before: u32 },
+    /// A file arrived after "Atualizar agora".
+    Updated,
     /// A measurement taken on the watch, outside the daily summary.
     Spo2 { timestamp: u32, value: u32 },
     Stats { steps: Option<u32>, calories: Option<u32>, heart_rate: Option<u32>, standing_hours: Option<u32> },
@@ -77,7 +82,10 @@ enum UiEvent {
 enum Msg {
     Bt(u32, BtEvent),
     Connect { saved: Saved, key: [u8; 16] },
-    Disconnect,
+    /// `clean` also deletes the logs and the old data: it is the user's "Desconectar".
+    Disconnect { clean: bool },
+    /// "Atualizar agora": reconnect to get what is new.
+    Refresh,
     Note(String),
     ShowSaved,
     /// Erase what was kept about the watch, and answer how it went.
@@ -93,6 +101,8 @@ struct Link {
     /// `None` until the RFCOMM channel opens.
     session: Option<Session>,
     started: Instant,
+    /// A periodic reconnection: the windows keep showing the watch as connected.
+    quiet: bool,
 }
 
 struct Worker {
@@ -102,7 +112,17 @@ struct Worker {
     last_id: u32,
     /// Saved files are being read again: old readings must not fire alarms.
     replaying: bool,
+    schedule: Schedule,
+    /// A reconnection that failed and will be tried again at this time.
+    retry: Option<(Instant, Saved, [u8; 16])>,
+    /// The user asked: the next connection brings today's totals, however recent they are.
+    update_totals: bool,
+    /// "Atualizar agora" is waiting: say so when a file arrives.
+    confirm_update: bool,
 }
+
+/// The pause between closing the channel and opening it again.
+const RECONNECT_PAUSE: Duration = Duration::from_millis(500);
 
 fn now_text() -> String {
     chrono::Local::now().format("%H:%M:%S%.3f").to_string()
@@ -138,6 +158,16 @@ impl Worker {
     fn close(&mut self, error: Option<String>) {
         if let Some(link) = self.link.take() {
             bt::close(link.id);
+            // a reconnection that failed is tried again before the user hears of an error
+            let reconnecting = link.quiet && !link.session.as_ref().is_some_and(Session::is_authenticated);
+            if let (true, Some(error)) = (reconnecting, &error) {
+                if let Some(wait) = self.schedule.retry_after() {
+                    let notice = format!("Não consegui reconectar; tento de novo em {} s.", wait.as_secs());
+                    self.log(format!("{notice} {error}"));
+                    self.retry = Some((Instant::now() + wait, link.saved, link.key));
+                    return self.status("negotiating", Some(notice));
+                }
+            }
         }
         match &error {
             Some(message) => self.log(format!("Erro: {message}")),
@@ -158,11 +188,18 @@ impl Worker {
     }
 
     fn tick(&mut self) {
+        if self.retry.as_ref().is_some_and(|(at, ..)| Instant::now() >= *at) {
+            self.retry_now();
+        }
         let Some(link) = &mut self.link else { return };
         match &mut link.session {
             Some(session) => {
                 let outputs = session.tick(Instant::now());
                 self.apply(outputs);
+                let session = self.link.as_ref().and_then(|l| l.session.as_ref());
+                if session.is_some_and(|s| s.refresh_due(&mut self.schedule, Instant::now())) {
+                    self.refresh();
+                }
             }
             None if link.started.elapsed() > CONNECT_TIMEOUT => self.close(Some(
                 "Tempo esgotado ao abrir a conexão. Confira se o relógio está perto e se o Bluetooth do celular está desligado.".into(),
@@ -171,21 +208,71 @@ impl Worker {
         }
     }
 
+    /// Stops the live readings before the channel closes.
+    fn stop_session(&mut self) {
+        let Some(session) = self.link.as_mut().and_then(|l| l.session.as_mut()) else { return };
+        let outputs = session.stop(Instant::now());
+        self.apply(outputs);
+        // let the stop request leave before the channel closes
+        thread::sleep(Duration::from_millis(300));
+    }
+
+    fn open(&mut self, saved: Saved, key: [u8; 16], quiet: bool) {
+        self.last_id += 1;
+        let id = self.last_id;
+        bt::connect(id, &saved.address);
+        self.link = Some(Link { id, saved, key, session: None, started: Instant::now(), quiet });
+    }
+
+    fn retry_now(&mut self) {
+        if let Some((_, saved, key)) = self.retry.take() {
+            self.log("Tentando reconectar...");
+            self.open(saved, key, true);
+        }
+    }
+
+    /// Connects again to fetch what is new, without clearing the screen.
+    fn refresh(&mut self) {
+        if self.link.is_none() {
+            return;
+        }
+        self.log("Reconectando para buscar dados novos...");
+        self.stop_session();
+        let Some(old) = self.link.take() else { return };
+        bt::close(old.id);
+        thread::sleep(RECONNECT_PAUSE);
+        self.open(old.saved, old.key, true);
+    }
+
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Connect { saved, key } => {
+                self.update_totals = true;
+                self.confirm_update = false;
+                self.schedule = Schedule::default();
+                self.retry = None;
                 if let Some(old) = self.link.take() {
                     bt::close(old.id);
                 }
-                self.last_id += 1;
-                let id = self.last_id;
                 self.log(format!("Conectando a {} ({})...", saved.name, saved.address));
                 if let Some(tray) = self.app.try_state::<tray::Tray>() {
                     tray.set_name(&saved.name);
                 }
                 self.status("connecting", None);
-                bt::connect(id, &saved.address);
-                self.link = Some(Link { id, saved, key, session: None, started: Instant::now() });
+                self.open(saved, key, false);
+            }
+            Msg::Refresh => {
+                self.confirm_update = true;
+                // a new round of reconnections for whatever is still missing
+                self.schedule = Schedule::default();
+                let session = self.link.as_ref().and_then(|l| l.session.as_ref());
+                // one file per connection: what is missing comes before newer totals
+                self.update_totals = !session.is_some_and(|s| s.missing().essential);
+                if session.is_some_and(Session::is_authenticated) {
+                    self.refresh();
+                } else {
+                    self.retry_now();
+                }
             }
             Msg::Note(text) => self.log(text),
             Msg::ShowSaved => self.show_saved(),
@@ -193,15 +280,14 @@ impl Worker {
             Msg::Erase(reply) => {
                 let _ = reply.send(self.erase());
             }
-            Msg::Disconnect => {
-                if let Some(link) = &mut self.link {
-                    if let Some(session) = &mut link.session {
-                        let outputs = session.stop(Instant::now());
-                        self.apply(outputs);
-                        // let the stop request leave before the channel closes
-                        thread::sleep(Duration::from_millis(300));
-                    }
+            Msg::Disconnect { clean } => {
+                if self.link.is_some() || self.retry.is_some() {
+                    self.retry = None;
+                    self.stop_session();
                     self.close(None);
+                    if clean {
+                        self.clean();
+                    }
                 }
             }
             Msg::Bt(_, BtEvent::Found { address, name }) => self.emit(UiEvent::Found { address, name }),
@@ -218,6 +304,13 @@ impl Worker {
                             .and_then(|l| l.get(..2).map(str::to_uppercase))
                             .unwrap_or_else(|| "PT".into());
                         let mut new = Session::new(link.key, nonce, region);
+                        if let Ok(dir) = self.app.path().app_data_dir() {
+                            // looking from far enough ahead, the saved totals are already old
+                            let ahead = if std::mem::take(&mut self.update_totals) { data::SUMMARY_MAX_AGE * 2 } else { Duration::ZERO };
+                            new.set_saved_files(data::saved_files(&dir, SystemTime::now() + ahead));
+                            new.set_need_spo2(!data::has_spo2(&dir));
+                        }
+                        new.set_oldest_file(data::oldest_kept(SystemTime::now()));
                         let outputs = new.start(Instant::now());
                         link.session = Some(new);
                         self.log("Canal RFCOMM aberto.");
@@ -252,11 +345,14 @@ impl Worker {
                 Output::Log(text) => self.log(text),
                 Output::File(id, data) => self.store(id, &data),
                 Output::Fatal(message) => self.close(Some(message)),
+                // a quiet reconnection only reports its end
+                Output::Phase(Phase::Negotiating | Phase::Authenticating) if self.link.as_ref().is_some_and(|l| l.quiet) => {}
                 Output::Phase(Phase::Negotiating) => self.status("negotiating", None),
                 Output::Phase(Phase::Authenticating) => self.status("authenticating", None),
                 Output::Phase(Phase::Authenticated) => {
                     self.log("AUTENTICADO.");
                     self.status("authenticated", None);
+                    self.schedule.connected();
                     self.save();
                     // what earlier sessions downloaded shows up now, not only on the next start
                     self.show_saved();
@@ -337,6 +433,25 @@ impl Worker {
         Ok(())
     }
 
+    /// Deletes the session logs and the data older than `data::KEEP`.
+    fn clean(&mut self) {
+        let before = data::oldest_kept(SystemTime::now());
+        let dirs = self.app.path().app_data_dir().and_then(|data| Ok((data, self.app.path().app_log_dir()?)));
+        let (data_dir, log_dir) = match dirs {
+            Ok(dirs) => dirs,
+            Err(error) => return self.log(format!("Não consegui apagar os dados antigos: {error}")),
+        };
+        self.log = None;
+        let cleaned = data::clean(&data_dir, &log_dir, before);
+        // a new, empty log for whatever happens next
+        self.log = open_log(&self.app);
+        // the windows drop them too, along with the log lines in memory
+        self.emit(UiEvent::Pruned { before });
+        if let Err(error) = cleaned {
+            self.log(error);
+        }
+    }
+
     /// Keeps the raw activity file for the readers (and for inspection).
     fn store(&mut self, id: FileId, data: &[u8]) {
         self.show_file(id, data);
@@ -346,7 +461,12 @@ impl Worker {
             std::fs::write(dir.join(id.file_name()), data).map_err(|e| e.to_string())
         });
         match saved {
-            Ok(()) => self.log(format!("Arquivo salvo: {} ({} bytes).", id.file_name(), data.len())),
+            Ok(()) => {
+                self.log(format!("Arquivo salvo: {} ({} bytes).", id.file_name(), data.len()));
+                if std::mem::take(&mut self.confirm_update) {
+                    self.emit(UiEvent::Updated);
+                }
+            }
             Err(error) => self.log(format!("Não consegui salvar um arquivo de atividade: {error}")),
         }
     }
@@ -511,7 +631,12 @@ fn connect(commands: State<Commands>, account: State<Account>, address: String, 
 
 #[tauri::command]
 fn disconnect(commands: State<Commands>) -> Result<(), String> {
-    send(&commands, Msg::Disconnect)
+    send(&commands, Msg::Disconnect { clean: true })
+}
+
+#[tauri::command]
+fn refresh_watch(commands: State<Commands>) -> Result<(), String> {
+    send(&commands, Msg::Refresh)
 }
 
 /// "Abrir o MiBridge" in the menu bar panel.
@@ -619,7 +744,7 @@ fn show_window(app: &AppHandle) {
 fn toggle_connection(app: &AppHandle) {
     let commands = app.state::<Commands>();
     if app.state::<tray::Tray>().active() {
-        let _ = send(&commands, Msg::Disconnect);
+        let _ = send(&commands, Msg::Disconnect { clean: true });
         return;
     }
     let saved = load_saved().and_then(|saved| parse_auth_key(&saved.key).ok().map(|key| (saved, key)));
@@ -632,7 +757,7 @@ fn toggle_connection(app: &AppHandle) {
 
 /// Stops the realtime stream before leaving.
 fn quit(app: &AppHandle) {
-    let _ = send(&app.state::<Commands>(), Msg::Disconnect);
+    let _ = send(&app.state::<Commands>(), Msg::Disconnect { clean: false });
     let app = app.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(600));
@@ -681,7 +806,7 @@ pub fn run() {
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let log = open_log(&handle);
-                Worker { app: handle, log, link: None, last_id: 0, replaying: false }.run(inbox);
+                Worker { app: handle, log, link: None, last_id: 0, replaying: false, schedule: Schedule::default(), retry: None, update_totals: false, confirm_update: false }.run(inbox);
             });
             app.manage(Account::default());
             Ok(())
@@ -693,6 +818,7 @@ pub fn run() {
             forget_key,
             connect,
             disconnect,
+            refresh_watch,
             xiaomi_open,
             xiaomi_wait,
             show_saved,

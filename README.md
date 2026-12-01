@@ -1,7 +1,38 @@
 # MiBridge
 
-App para macOS (Tauri + React) que conecta ao **Redmi Watch 5 Lite** por Bluetooth
-Clássico (SPP/RFCOMM) e mostra bateria, informações do aparelho e dados ao vivo.
+App para macOS (Tauri + React) que conecta a **relógios e pulseiras Xiaomi/Redmi** por
+Bluetooth Clássico (SPP/RFCOMM) e mostra bateria, informações do aparelho, dados ao vivo e o
+histórico de atividade.
+
+![Painel do relógio com bateria, batimentos, passos, sono e oxigenação](docs/images/painel.png)
+
+| Início | Detalhes do sono |
+|---|---|
+| ![Tela inicial](docs/images/inicio.png) | ![Fases do sono ao longo da noite](docs/images/sono.png) |
+
+| Alarmes | Painel da barra de menus |
+|---|---|
+| ![Lista de alarmes cadastrados](docs/images/alarmes.png) | <img src="docs/images/popover.png" alt="Painel da barra de menus com leituras e notificações" width="280"> |
+
+<sub>Imagens geradas a partir da interface com dados fictícios; no macOS, o fundo tem o efeito de vidro do sistema.</sub>
+
+## Instalar
+1. Baixe o `.dmg` em [Releases](https://github.com/FelipheStival/MiBridge/releases/latest).
+   Ele é para Macs com Apple Silicon; foi testado só no macOS 27.
+2. Abra o arquivo e arraste o **MiBridge** para **Aplicativos**.
+3. O app não é notarizado pela Apple, então o macOS bloqueia a primeira abertura. Tente abrir,
+   depois vá em **Ajustes do Sistema > Privacidade e Segurança** e clique em **Abrir Mesmo
+   Assim**.
+4. Permita o acesso ao Bluetooth quando o macOS pedir.
+
+## Aparelhos compatíveis
+- Redmi Watch 4, 5, 5 Active, 5 Lite e 6
+- Xiaomi Watch S3 e S4
+- Xiaomi Smart Band 9, 9 Pro e 10
+
+São os modelos que o [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge) conecta
+por Bluetooth Clássico. Neste app, o testado em aparelho real é o **Redmi Watch 5 Lite**; nos
+outros, algum dado pode não aparecer, porque o formato dos arquivos de histórico varia.
 
 ## Requisitos
 - macOS, Node.js e Xcode (ou Command Line Tools)
@@ -87,7 +118,24 @@ Ao conectar, o app baixa os arquivos de atividade do relógio (sem confirmar o r
 e os guarda em `~/Library/Application Support/local.relogiomac/atividade/`. São dados de saúde.
 Hoje ele lê o resumo diário (versão 5), o sono (versão 2) e as medições de SpO2 feitas no
 relógio (versão 1); clique em um cartão do painel para ver os detalhes. Detalhe por horário, as
-demais medições manuais, treinos e reconexão automática ainda não existem.
+demais medições manuais, treinos e reconexão após uma queda ainda não existem. Enquanto está
+conectado, o app reconecta sozinho para buscar dados novos: a cada poucos segundos no começo,
+enquanto faltar o essencial, e depois a cada 15 minutos. **Atualizar agora** busca na hora.
+
+Só os últimos 7 dias são baixados. Ao clicar em **Desconectar**, os logs de sessão e o que for
+mais antigo que isso são apagados deste Mac.
+
+## Agradecimentos
+Um muito obrigado ao projeto [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge).
+O MiBridge só existe graças ao trabalho de engenharia reversa feito por ele: o protocolo, a
+autenticação, a leitura dos arquivos de atividade e os arquivos `.proto` usados aqui vêm de lá.
+Obrigado a Andreas Shimokawa, José Rebelo, Yoran Vulker e a todas as pessoas que contribuem
+com o projeto.
+
+Obrigado também ao [huami-token](https://codeberg.org/argrento/huami-token), referência para a
+busca da chave pela conta Xiaomi.
+
+O MiBridge é um projeto independente, sem vínculo oficial com o Gadgetbridge.
 
 ## Licença
 AGPL-3.0-or-later. A lógica de protocolo e os arquivos `.proto` vêm do

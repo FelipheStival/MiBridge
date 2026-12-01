@@ -109,6 +109,12 @@ label.check { font-weight: 400; color: var(--muted); }
 .title button.remove { background: none; border-color: var(--line); color: var(--muted); }
 .panel.confirm { order: 1; flex-basis: 100%; text-transform: none; }
 button.danger { border-color: color-mix(in srgb, var(--error) 50%, transparent); color: var(--error); }
+/* o resultado de "Atualizar agora" */
+.title button.update.running { opacity: 0.8; }
+.update.running svg { flex: none; transform-origin: 50% 50%; animation: spin 0.8s linear infinite; }
+html .title button.update.done { border-color: rgb(48 209 88 / 0.6); color: #30d158; }
+html .title button.update.failed { border-color: color-mix(in srgb, var(--error) 55%, transparent); color: var(--error); }
+@keyframes spin { to { transform: rotate(360deg); } }
 .showcase { position: relative; display: flex; justify-content: center; align-items: center; min-height: 460px; padding: 40px; }
 .showcase .watch { width: min(330px, 48%); }
 .showcase .watch .watch3d { height: 380px; }

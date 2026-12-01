@@ -6,6 +6,7 @@ import type { Status } from "../../types/watch";
 import { Icon } from "../ui/Icon";
 import { StatusDot } from "../ui/StatusDot";
 import { RemoveWatch } from "./RemoveWatch";
+import { UpdateButton } from "./UpdateButton";
 
 const STATUS_TEXT: Record<Status, string> = {
   disconnected: "Desconectado",
@@ -45,9 +46,11 @@ export function DeviceHeader() {
           <span className="label">Modelo</span> <code>{model}</code>
         </p>
       )}
+      {/* "negotiating" também é a espera entre tentativas de reconexão */}
+      {(status === "authenticated" || status === "negotiating") && <UpdateButton />}
       <button
         onClick={busy ? watchActions.disconnect : sync}
-        title={busy ? "Encerrar a conexão com o relógio" : "Conectar ao relógio e baixar os dados"}
+        title={busy ? "Encerrar a conexão e apagar os logs e o histórico com mais de 7 dias" : "Conectar ao relógio e baixar os dados"}
       >
         <Icon name="sync" size={15} />
         {busy ? "Desconectar" : "Sincronizar"}

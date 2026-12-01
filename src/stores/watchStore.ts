@@ -21,7 +21,11 @@ export type WatchData = {
   spo2: Spo2Reading[];
   rows: CommandRow[];
   log: LogLine[];
+  /** The update asked with "Atualizar agora". */
+  update: UpdateState;
 };
+
+export type UpdateState = "idle" | "running" | "done" | "failed";
 
 export const initialWatchData: WatchData = {
   status: "disconnected",
@@ -38,6 +42,7 @@ export const initialWatchData: WatchData = {
   spo2: [],
   rows: [],
   log: [],
+  update: "idle",
 };
 
 /** Everything that was read from a watch. */
@@ -53,11 +58,15 @@ const NO_READINGS = {
   spo2: [],
   rows: [],
   log: [],
+  update: "idle",
 } satisfies Partial<WatchData>;
 
 type WatchStore = WatchData & {
   apply: (event: WatchEvent) => void;
   startScan: () => void;
+  startUpdate: () => void;
+  /** Gives up waiting, or clears the result from the screen. */
+  endUpdate: (result: "failed" | "idle") => void;
   fail: (error: string) => void;
   /** Drops every reading, after the watch is removed. */
   forget: () => void;
@@ -85,6 +94,7 @@ function reduce(state: WatchData, event: WatchEvent): Partial<WatchData> {
         status: event.state,
         error: event.error,
         scanning: event.state === "connecting" ? false : state.scanning,
+        ...(state.update === "running" && (event.error || event.state === "disconnected") ? { update: "failed" as const } : {}),
         // readings from a previous connection would look current
         ...(event.state === "connecting" ? { battery: null, info: null, stats: null, heartHistory: [], lastSync: null } : {}),
       };
@@ -122,6 +132,16 @@ function reduce(state: WatchData, event: WatchEvent): Partial<WatchData> {
       const spo2 = [...state.spo2, event].sort((a, b) => b.timestamp - a.timestamp);
       return { ...synced(state), spo2: spo2.slice(0, MAX_ENTRIES) };
     }
+    case "updated":
+      return state.update === "running" ? { update: "done" } : {};
+    case "pruned":
+      return {
+        days: state.days.filter((d) => d.timestamp >= event.before),
+        nights: state.nights.filter((n) => n.start >= event.before),
+        spo2: state.spo2.filter((r) => r.timestamp >= event.before),
+        rows: [],
+        log: [],
+      };
     case "alarm":
       // alarmes têm store próprio (useAlarmStore)
       return {};
@@ -132,6 +152,8 @@ export const useWatchStore = create<WatchStore>()((set) => ({
   ...initialWatchData,
   apply: (event) => set((state) => reduce(state, event)),
   startScan: () => set({ scanning: true, error: null }),
+  startUpdate: () => set({ update: "running" }),
+  endUpdate: (update) => set({ update }),
   fail: (error) => set({ error }),
   forget: () => set(NO_READINGS),
 }));

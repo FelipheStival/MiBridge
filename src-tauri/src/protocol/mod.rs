@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod daily;
 pub mod manual;
 pub mod packet;
+pub mod schedule;
 pub mod session;
 pub mod sleep;
 

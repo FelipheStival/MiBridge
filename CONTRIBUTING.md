@@ -20,6 +20,7 @@ A tela pode ser desenvolvida sem relógio. Para o Bluetooth, gere e abra o `.app
 |---|---|
 | `./build.sh` | Testes e `dist-app/MiBridge.app` otimizado |
 | `./build.sh --debug` | O mesmo, em modo de depuração |
+| `./build.sh --dmg` | O app e o instalador `.dmg`, sem caminhos locais no binário |
 | `./build.sh --sem-testes` | Só compila |
 | `./build.sh --docker` | Em um container Linux: testes da interface e dos módulos portáveis do Rust, e a interface em `dist-docker/dist` |
 

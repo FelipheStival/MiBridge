@@ -5,8 +5,13 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use super::manual;
+use super::schedule::Missing;
+
 /// The watch has been seen taking 50 s between the first file and the rest.
 pub const FILE_TIMEOUT: Duration = Duration::from_secs(75);
+/// How many times a file is requested before it is given up.
+pub const MAX_ATTEMPTS: u32 = 3;
 const ID_LEN: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -54,6 +59,17 @@ pub struct Fetcher {
     buffer: Vec<u8>,
     next_part: u16,
     deadline: Option<Instant>,
+    /// Files this Mac already has, asked for after the missing ones.
+    saved: Vec<[u8; ID_LEN]>,
+    /// Times of the newest daily summary and night the watch listed.
+    newest_summary: Option<u32>,
+    newest_night: Option<u32>,
+    /// No SpO2 measurement on this Mac yet.
+    need_spo2: bool,
+    /// Files from before this time are left on the watch.
+    oldest: u32,
+    /// Requests made for the current file.
+    attempts: u32,
     received: usize,
     failed: usize,
 }
@@ -73,6 +89,7 @@ impl Fetcher {
     /// Requests the next queued file, or reports the end.
     fn advance(&mut self, now: Instant) -> Vec<Step> {
         self.current = self.queue.pop_front();
+        self.attempts = 1;
         self.deadline = self.current.map(|_| now + FILE_TIMEOUT);
         match self.current {
             Some(id) => vec![Step::Request(id)],
@@ -80,16 +97,56 @@ impl Fetcher {
         }
     }
 
-    /// Gives up on the current file.
+    /// The current attempt failed: asks for the same file again, or gives up on it.
     fn abandon(&mut self, problem: String, now: Instant) -> Vec<Step> {
         self.buffer.clear();
         self.next_part = 0;
         let mut steps = vec![Step::Problem(problem)];
-        if self.current.take().is_some() {
+        if let Some(id) = self.current.filter(|_| self.attempts < MAX_ATTEMPTS) {
+            self.attempts += 1;
+            self.deadline = Some(now + FILE_TIMEOUT);
+            steps.push(Step::Request(id));
+        } else if self.current.take().is_some() {
             self.failed += 1;
             steps.extend(self.advance(now));
         }
         steps
+    }
+
+    /// Sets how far back the download goes. Call before the lists arrive.
+    pub fn set_oldest(&mut self, oldest: u32) {
+        self.oldest = oldest;
+    }
+
+    pub fn set_need_spo2(&mut self, need: bool) {
+        self.need_spo2 = need;
+    }
+
+    /// What the watch still holds that this Mac does not.
+    pub fn missing(&self) -> Missing {
+        let mut missing = Missing { essential: false, any: false };
+        for id in self.current.iter().chain(&self.queue).filter(|id| !self.saved.contains(&id.0)) {
+            let time = Some(id.timestamp());
+            missing.any = true;
+            missing.essential |= match (id.kind(), id.subtype(), id.detail()) {
+                (0, 0, 1) => time == self.newest_summary,
+                (0, 8, 0) => time == self.newest_night,
+                // only the content tells whether a file has SpO2
+                (0, 6, 0) => self.need_spo2,
+                _ => false,
+            };
+        }
+        missing
+    }
+
+    /// Tells which files need not come first. Call before the lists arrive.
+    pub fn set_saved(&mut self, saved: Vec<[u8; ID_LEN]>) {
+        self.saved = saved;
+    }
+
+    /// Part of a file has arrived and the rest is on its way.
+    pub fn receiving(&self) -> bool {
+        self.next_part != 0
     }
 
     /// Queues the ids of a list answer (7 bytes each).
@@ -99,22 +156,32 @@ impl Fetcher {
             id.0.copy_from_slice(chunk);
             // no timestamp and no version marks an invalid entry
             let invalid = id.timestamp() == 0 && id.version() == 0;
-            if !invalid && self.current != Some(id) && !self.queue.contains(&id) {
+            if !invalid && id.timestamp() >= self.oldest && self.current != Some(id) && !self.queue.contains(&id) {
                 self.queue.push_back(id);
             }
         }
-        // the newest daily summary, then sleep and spot readings, then the other summaries,
-        // then the rest; newest first in each
-        let summary = |id: &FileId| (id.kind(), id.subtype(), id.detail()) == (0, 0, 1);
-        let today = self.queue.iter().filter(|id| summary(id)).map(FileId::timestamp).max();
+        // missing files before saved ones. In each part: the newest daily summary, the last
+        // night, the last spot readings, the older ones of both, the other summaries and
+        // the rest; newest first in each
+        let newest = |subtype: u8, detail: u8| {
+            let same = |id: &&FileId| (id.kind(), id.subtype(), id.detail()) == (0, subtype, detail);
+            self.queue.iter().filter(same).map(FileId::timestamp).max()
+        };
+        let (today, night, spot) = (newest(0, 1), newest(8, 0), newest(6, 0));
+        self.newest_summary = self.newest_summary.max(today);
+        self.newest_night = self.newest_night.max(night);
+        let saved = &self.saved;
         self.queue.make_contiguous().sort_by_key(|id| {
+            let time = Some(id.timestamp());
             let group = match (id.kind(), id.subtype(), id.detail()) {
-                _ if summary(id) && Some(id.timestamp()) == today => 0,
-                (0, 6 | 8, 0) => 1,
-                (0, 0, 1) => 2,
-                _ => 3,
+                (0, 0, 1) if time == today => 0,
+                (0, 8, 0) if time == night => 1,
+                (0, 6, 0) if time == spot => 2,
+                (0, 6 | 8, 0) => 3,
+                (0, 0, 1) => 4,
+                _ => 5,
             };
-            (group, std::cmp::Reverse(id.timestamp()))
+            (saved.contains(&id.0), group, std::cmp::Reverse(id.timestamp()))
         });
     }
     /// Starts downloading what is queued.
@@ -157,6 +224,9 @@ impl Fetcher {
         }
         let mut id = FileId([0; ID_LEN]);
         id.0.copy_from_slice(&file[..ID_LEN]);
+        if (id.kind(), id.subtype(), id.detail()) == (0, 6, 0) && !manual::spo2(&file).is_empty() {
+            self.need_spo2 = false;
+        }
         let mut steps = vec![Step::File(id, file)];
         if self.current == Some(id) {
             self.received += 1;
@@ -210,14 +280,74 @@ mod tests {
     /// The watch answers the first request at once and may then stay silent for minutes:
     /// today's summary takes that slot, sleep and spot readings come right after.
     #[test]
-    fn today_then_sleep_and_spot_readings_are_requested_first() {
+    fn today_then_last_sleep_and_last_spot_reading_are_requested_first() {
         let id = |time: u8, flags: u8| [time, 0x40, 0x0c, 0x6b, 0xf4, 1, flags];
         let (summary, details) = (id(9, 0b0_00000_01), id(9, 0b0_00000_00));
+        let (sleep, manual) = (id(2, 0b0_01000_00), id(5, 0b0_00110_00));
+        let (older_sleep, older_manual) = (id(1, 0b0_01000_00), id(4, 0b0_00110_00));
+        let mut fetcher = Fetcher::default();
+        fetcher.add_ids(&[summary, details, older_manual, sleep, older_sleep, manual].concat());
+        let order: Vec<_> = fetcher.queue.iter().map(|f| f.0).collect();
+        assert_eq!(order, [summary, sleep, manual, older_manual, older_sleep, details]);
+    }
+
+    /// What the screen needs: today's totals, the last night and an SpO2 measurement.
+    #[test]
+    fn tells_what_is_still_missing() {
+        let id = |time: u8, flags: u8| [time, 0x40, 0x0c, 0x6b, 0xf4, 1, flags];
+        let (summary, night, old_night, spot) = (id(9, 1), id(8, 0b0_01000_00), id(2, 0b0_01000_00), id(7, 0b0_00110_00));
+        let missing = |saved: &[[u8; 7]], need_spo2: bool| {
+            let mut fetcher = Fetcher::default();
+            fetcher.set_saved(saved.to_vec());
+            fetcher.set_need_spo2(need_spo2);
+            fetcher.add_ids(&[summary, night, old_night, spot].concat());
+            let missing = fetcher.missing();
+            (missing.essential, missing.any)
+        };
+        assert_eq!(missing(&[night, old_night, spot], false), (true, true));
+        assert_eq!(missing(&[summary, old_night, spot], false), (true, true));
+        assert_eq!(missing(&[summary, night], true), (true, true));
+        assert_eq!(missing(&[summary, night], false), (false, true));
+        assert_eq!(missing(&[summary, night, old_night, spot], true), (false, false));
+    }
+
+    #[test]
+    fn a_received_file_is_no_longer_missing() {
+        let now = Instant::now();
+        let id = |time: u8| [time, 0x40, 0x0c, 0x6b, 0xf4, 1, 0b0_00110_00];
+        let mut fetcher = Fetcher::default();
+        fetcher.set_need_spo2(true);
+        fetcher.add_ids(&[id(2), id(3)].concat());
+        fetcher.start(now);
+        // header byte, then one sample: time, type 2 (SpO2), value
+        let data = file(id(3), &[0xe0, 1, 0, 0, 0, 2, 97]);
+        fetcher.chunk(&parts(&data, 100)[0], now);
+        let missing = fetcher.missing();
+        assert_eq!((missing.essential, missing.any), (false, true));
+    }
+
+    /// Old files stay on the watch: downloading them again would undo the cleaning.
+    #[test]
+    fn files_older_than_the_limit_are_not_downloaded() {
+        let id = |time: u8| [time, 0x40, 0x0c, 0x6b, 0xf4, 1, 1];
+        let mut fetcher = Fetcher::default();
+        fetcher.set_oldest(FileId(id(5)).timestamp());
+        fetcher.add_ids(&[id(4), id(5), id(6)].concat());
+        let order: Vec<_> = fetcher.queue.iter().map(|f| f.0).collect();
+        assert_eq!(order, [id(6), id(5)]);
+    }
+
+    /// The watch may deliver a single file per connection: each one has to bring something new.
+    #[test]
+    fn files_already_saved_are_requested_last() {
+        let id = |time: u8, flags: u8| [time, 0x40, 0x0c, 0x6b, 0xf4, 1, flags];
+        let summary = id(9, 0b0_00000_01);
         let (sleep, manual) = (id(2, 0b0_01000_00), id(3, 0b0_00110_00));
         let mut fetcher = Fetcher::default();
-        fetcher.add_ids(&[summary, details, sleep, manual].concat());
+        fetcher.set_saved(vec![summary, sleep]);
+        fetcher.add_ids(&[summary, sleep, manual].concat());
         let order: Vec<_> = fetcher.queue.iter().map(|f| f.0).collect();
-        assert_eq!(order, [summary, manual, sleep, details]);
+        assert_eq!(order, [manual, summary, sleep]);
     }
 
     #[test]
@@ -280,29 +410,62 @@ mod tests {
         let mut steps = fetcher.start(now);
         let (mut order, mut time) = (vec![], now);
         while let Some(Step::Request(next)) = steps.last() {
-            order.push(next.0);
+            if order.last() != Some(&next.0) {
+                order.push(next.0);
+            }
             time += FILE_TIMEOUT;
             steps = fetcher.tick(time);
         }
         assert_eq!(order, [new_summary, newest_sleep, old_summary, new_details, old_details]);
     }
 
+    /// Sleep and spot readings come first in the queue: dropping a file on the first
+    /// failure would lose exactly them while the watch is silent.
     #[test]
-    fn bad_checksum_and_missing_blocks_move_on() {
+    fn a_silent_file_is_requested_again_before_being_given_up() {
+        let now = Instant::now();
+        let mut fetcher = started(&[SUMMARY, WORKOUT], now);
+        let mut time = now;
+        for _ in 1..MAX_ATTEMPTS {
+            time += FILE_TIMEOUT;
+            let steps = fetcher.tick(time);
+            assert!(matches!(&steps[..], [Step::Problem(_), Step::Request(id)] if *id == FileId(SUMMARY)));
+        }
+        let steps = fetcher.tick(time + FILE_TIMEOUT);
+        assert!(matches!(&steps[..], [Step::Problem(_), Step::Request(id)] if *id == FileId(WORKOUT)));
+        // the next file starts with all its attempts
+        let steps = fetcher.tick(time + FILE_TIMEOUT * 2);
+        assert!(matches!(&steps[..], [Step::Problem(_), Step::Request(id)] if *id == FileId(WORKOUT)));
+    }
+
+    #[test]
+    fn a_retried_file_is_received() {
+        let now = Instant::now();
+        let mut fetcher = started(&[SUMMARY], now);
+        fetcher.tick(now + FILE_TIMEOUT);
+        let data = file(SUMMARY, &[1]);
+        assert_eq!(
+            fetcher.chunk(&parts(&data, 100)[0], now + FILE_TIMEOUT),
+            [Step::File(FileId(SUMMARY), data), Step::Done { received: 1, failed: 0 }]
+        );
+    }
+
+    #[test]
+    fn bad_checksum_and_missing_blocks_ask_again() {
         let now = Instant::now();
         let mut fetcher = started(&[SUMMARY, WORKOUT], now);
         let mut data = file(SUMMARY, &[1]);
         data[8] ^= 1;
         let steps = fetcher.chunk(&parts(&data, 100)[0], now);
-        assert!(matches!(&steps[..], [Step::Problem(_), Step::Request(id)] if *id == FileId(WORKOUT)));
+        assert!(matches!(&steps[..], [Step::Problem(_), Step::Request(id)] if *id == FileId(SUMMARY)));
 
-        let blocks = parts(&file(WORKOUT, &[0; 20]), 10);
-        // leftover blocks of an abandoned file do not fail the next one
-        assert_eq!(fetcher.chunk(&blocks[1], now), []);
+        let blocks = parts(&file(SUMMARY, &[0; 20]), 10);
         // block 3 arrives without block 2
         fetcher.chunk(&blocks[0], now);
         let steps = fetcher.chunk(&blocks[2], now);
-        assert!(matches!(&steps[..], [Step::Problem(_), Step::Done { received: 0, failed: 2 }]));
+        assert!(matches!(&steps[..], [Step::Problem(_), Step::Request(id)] if *id == FileId(SUMMARY)));
+        // leftover blocks of the failed attempt do not fail the next one
+        assert_eq!(fetcher.chunk(&blocks[1], now), []);
     }
 
     #[test]
@@ -313,9 +476,14 @@ mod tests {
         let later = now + Duration::from_secs(4);
         fetcher.chunk(&blocks[0], later);
         assert_eq!(fetcher.tick(now + FILE_TIMEOUT), []);
-        let steps = fetcher.tick(later + FILE_TIMEOUT);
+        let mut time = later;
+        let mut steps = vec![];
+        for _ in 0..MAX_ATTEMPTS {
+            time += FILE_TIMEOUT;
+            steps = fetcher.tick(time);
+        }
         assert!(matches!(&steps[..], [Step::Problem(_), Step::Done { received: 0, failed: 1 }]));
-        assert_eq!(fetcher.tick(later + FILE_TIMEOUT * 3), []);
+        assert_eq!(fetcher.tick(time + FILE_TIMEOUT * 3), []);
     }
 
     #[test]

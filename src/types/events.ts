@@ -14,4 +14,8 @@ export type WatchEvent =
   | ({ kind: "day" } & Day)
   | ({ kind: "sleep" } & Night)
   | ({ kind: "spo2" } & Spo2Reading)
-  | ({ kind: "alarm" } & AlarmEvent);
+  | ({ kind: "alarm" } & AlarmEvent)
+  /** Old data was deleted: everything from before `before` (Unix seconds) and the log. */
+  | { kind: "pruned"; before: number }
+  /** A file arrived after "Atualizar agora". */
+  | { kind: "updated" };

@@ -1,7 +1,8 @@
 # MiBridge
 
-App para macOS (Tauri 2 + React 19 + Rust) que conecta a um relógio Xiaomi/Redmi por
-Bluetooth Clássico. Testado só com o Redmi Watch 5 Lite.
+App para macOS (Tauri 2 + React 19 + Rust) que conecta a relógios e pulseiras Xiaomi/Redmi por
+Bluetooth Clássico. Os modelos compatíveis estão em `src/helpers/models.ts`; em aparelho real,
+só o Redmi Watch 5 Lite foi testado.
 
 Antes de mudar a estrutura, leia [ARCHITECTURE.md](ARCHITECTURE.md). O protocolo está em
 [docs/PROTOCOLO.md](docs/PROTOCOLO.md).

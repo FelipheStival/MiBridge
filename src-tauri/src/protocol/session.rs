@@ -11,6 +11,7 @@ use super::activity::{Fetcher, Step};
 use super::crypto::{derive_block, hmac_sha256, Keys};
 use super::packet::{v1, v2, PacketV1, PacketV2, Parsed};
 use super::pb;
+use super::schedule::{Missing, Schedule};
 
 pub const TYPE_AUTH: u32 = 1;
 pub const TYPE_SYSTEM: u32 = 2;
@@ -70,6 +71,7 @@ pub struct Session {
     deadline: Option<Instant>,
     next_battery: Option<Instant>,
     activity: Fetcher,
+    authenticated_at: Option<Instant>,
     dead: bool,
 }
 
@@ -94,12 +96,40 @@ impl Session {
             deadline: None,
             next_battery: None,
             activity: Fetcher::default(),
+            authenticated_at: None,
             dead: false,
         }
     }
 
     pub fn is_authenticated(&self) -> bool {
         self.phase == Phase::Authenticated
+    }
+
+    /// Activity files this Mac already has: the missing ones are downloaded first.
+    pub fn set_saved_files(&mut self, saved: Vec<[u8; 7]>) {
+        self.activity.set_saved(saved);
+    }
+
+    /// Activity files from before this Unix time are not downloaded.
+    pub fn set_oldest_file(&mut self, oldest: u32) {
+        self.activity.set_oldest(oldest);
+    }
+
+    /// This Mac has no SpO2 measurement yet: spot readings are wanted soon.
+    pub fn set_need_spo2(&mut self, need: bool) {
+        self.activity.set_need_spo2(need);
+    }
+
+    /// What the watch listed that this Mac does not have.
+    pub fn missing(&self) -> Missing {
+        self.activity.missing()
+    }
+
+    /// Time to get new data: the caller should close the link and connect again.
+    pub fn refresh_due(&self, schedule: &mut Schedule, now: Instant) -> bool {
+        let Some(at) = self.authenticated_at else { return false };
+        // never in the middle of a file
+        !self.dead && !self.activity.receiving() && schedule.due(now.saturating_duration_since(at), self.activity.missing())
     }
 
     /// Call once the RFCOMM channel is open: asks for the protocol version.
@@ -390,6 +420,7 @@ impl Session {
             Some(AUTH_NONCE) => self.on_watch_nonce(command, now),
             Some(AUTH_STEP3) if self.keys.is_some() => {
                 self.phase = Phase::Authenticated;
+                self.authenticated_at = Some(now);
                 self.deadline = None;
                 self.next_battery = Some(now + BATTERY_INTERVAL);
                 self.out.push(Output::Phase(Phase::Authenticated));
@@ -484,6 +515,7 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::schedule::{BURST, QUICK, SLOW};
 
     const SECRET: [u8; 16] = [7; 16];
     const PHONE: [u8; 16] = [1; 16];
@@ -643,6 +675,66 @@ mod tests {
         let out = session.receive(&PacketV2 { kind: v2::DATA, seq: 4, payload }.encode(), now);
         assert!(out.iter().any(|o| matches!(o, Output::File(_, bytes) if *bytes == data)));
         assert!(sent(&out).is_empty());
+    }
+
+    const FILE: [u8; 7] = [0x00, 0x40, 0x0c, 0x6b, 0xf4, 5, 1];
+
+    fn authenticated(now: Instant) -> Session {
+        let mut session = Session::new(SECRET, PHONE, "PT".into());
+        session.start(now);
+        session.receive(&version_reply(2), now);
+        session.receive(&PacketV2 { kind: v2::SESSION_CONFIG, seq: 0, payload: vec![2] }.encode(), now);
+        session.receive(&v2_from_watch(0, 1, nonce_reply().encode_to_vec()), now);
+        session.receive(&v2_from_watch(1, 1, auth_ok().encode_to_vec()), now);
+        session
+    }
+
+    /// The watch answers a file list request (1 today, 2 past).
+    fn file_list(session: &mut Session, seq: u8, subtype: u32, ids: &[u8], now: Instant) -> Vec<Output> {
+        let list = pb::Command {
+            r#type: TYPE_HEALTH,
+            subtype: Some(subtype),
+            health: Some(pb::Health { activity_request_file_ids: Some(ids.to_vec()), ..Default::default() }),
+            ..Default::default()
+        };
+        let out = session.receive(&v2_from_watch(seq, 2, ctr_from_watch(&list.encode_to_vec())), now);
+        // the watch confirms what was sent, so nothing is resent during long waits
+        let last = session.sequence.wrapping_sub(1);
+        session.receive(&PacketV2 { kind: v2::ACK, seq: last, payload: vec![] }.encode(), now);
+        out
+    }
+
+    /// The watch delivers one file per connection, so the app keeps reconnecting.
+    #[test]
+    fn asks_to_reconnect_in_seconds_while_today_is_missing() {
+        let now = Instant::now();
+        let mut session = authenticated(now);
+        let mut schedule = Schedule::default();
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &FILE, now);
+        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        assert!(!session.refresh_due(&mut schedule, now + BURST - Duration::from_secs(1)));
+        assert!(session.refresh_due(&mut schedule, now + BURST));
+    }
+
+    #[test]
+    fn does_not_reconnect_in_the_middle_of_a_file() {
+        let now = Instant::now();
+        let mut session = authenticated(now);
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &FILE, now);
+        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        // block 1 of 2 arrives right before the time is up
+        let later = now + QUICK - Duration::from_secs(1);
+        let mut payload = vec![5, 2];
+        payload.extend(ctr_from_watch(&[2, 0, 1, 0, 9, 9]));
+        session.receive(&PacketV2 { kind: v2::DATA, seq: 4, payload }.encode(), later);
+        assert!(!session.refresh_due(&mut Schedule::default(), now + QUICK));
+    }
+
+    #[test]
+    fn nothing_to_reconnect_before_authentication() {
+        let now = Instant::now();
+        let session = v2_awaiting_nonce(now);
+        assert!(!session.refresh_due(&mut Schedule::default(), now + SLOW));
     }
 
     #[test]
