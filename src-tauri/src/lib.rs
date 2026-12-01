@@ -19,12 +19,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use bt::BtEvent;
 use protocol::activity::FileId;
+use protocol::collect::{self, Collection};
 use protocol::crypto::parse_auth_key;
-use protocol::schedule::Schedule;
 use protocol::{daily, pb, sleep};
 use protocol::session::{self, hex, Output, Phase, Session};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// While sleep or SpO2 are missing: the time disconnected between two attempts. Opening
+/// the channel again right after closing it has frozen the app (see ARCHITECTURE.md).
+const COLLECT_PAUSE: Duration = Duration::from_secs(30);
 const KEYCHAIN_SERVICE: &str = "local.relogiomac";
 const KEYCHAIN_ACCOUNT: &str = "watch";
 
@@ -71,8 +74,6 @@ enum UiEvent {
     Device { model: String, firmware: String, serial: String },
     /// Old data was deleted: everything from before `before` and the log.
     Pruned { before: u32 },
-    /// A file arrived after "Atualizar agora".
-    Updated,
     /// A measurement taken on the watch, outside the daily summary.
     Spo2 { timestamp: u32, value: u32 },
     Stats { steps: Option<u32>, calories: Option<u32>, heart_rate: Option<u32>, standing_hours: Option<u32> },
@@ -84,8 +85,6 @@ enum Msg {
     Connect { saved: Saved, key: [u8; 16] },
     /// `clean` also deletes the logs and the old data: it is the user's "Desconectar".
     Disconnect { clean: bool },
-    /// "Atualizar agora": reconnect to get what is new.
-    Refresh,
     Note(String),
     ShowSaved,
     /// Erase what was kept about the watch, and answer how it went.
@@ -101,8 +100,6 @@ struct Link {
     /// `None` until the RFCOMM channel opens.
     session: Option<Session>,
     started: Instant,
-    /// A periodic reconnection: the windows keep showing the watch as connected.
-    quiet: bool,
 }
 
 struct Worker {
@@ -112,17 +109,11 @@ struct Worker {
     last_id: u32,
     /// Saved files are being read again: old readings must not fire alarms.
     replaying: bool,
-    schedule: Schedule,
-    /// A reconnection that failed and will be tried again at this time.
-    retry: Option<(Instant, Saved, [u8; 16])>,
-    /// The user asked: the next connection brings today's totals, however recent they are.
-    update_totals: bool,
-    /// "Atualizar agora" is waiting: say so when a file arrives.
-    confirm_update: bool,
+    /// The search for sleep and SpO2, while it is going on.
+    collecting: Option<Collection>,
+    /// The next attempt: when, and with which watch.
+    pause: Option<(Instant, Saved, [u8; 16])>,
 }
-
-/// The pause between closing the channel and opening it again.
-const RECONNECT_PAUSE: Duration = Duration::from_millis(500);
 
 fn now_text() -> String {
     chrono::Local::now().format("%H:%M:%S%.3f").to_string()
@@ -158,17 +149,19 @@ impl Worker {
     fn close(&mut self, error: Option<String>) {
         if let Some(link) = self.link.take() {
             bt::close(link.id);
-            // a reconnection that failed is tried again before the user hears of an error
-            let reconnecting = link.quiet && !link.session.as_ref().is_some_and(Session::is_authenticated);
-            if let (true, Some(error)) = (reconnecting, &error) {
-                if let Some(wait) = self.schedule.retry_after() {
-                    let notice = format!("Não consegui reconectar; tento de novo em {} s.", wait.as_secs());
-                    self.log(format!("{notice} {error}"));
-                    self.retry = Some((Instant::now() + wait, link.saved, link.key));
-                    return self.status("negotiating", Some(notice));
+            // once the watch has answered, a failure is repeated a few times; before that
+            // it is probably the setup, such as a wrong key, and shows at once
+            let answered = self.collecting.as_ref().is_some_and(|c| c.connections() > 0)
+                || link.session.as_ref().is_some_and(Session::is_authenticated);
+            if let (true, Some(error)) = (answered, &error) {
+                if self.collecting.as_mut().is_some_and(Collection::failed) {
+                    self.log(format!("Tentativa sem sucesso: {error}"));
+                    return self.wait(link.saved, link.key);
                 }
             }
         }
+        self.collecting = None;
+        self.pause = None;
         match &error {
             Some(message) => self.log(format!("Erro: {message}")),
             None => self.log("Desconectado."),
@@ -187,19 +180,62 @@ impl Worker {
         }
     }
 
+    /// Stays disconnected until the next attempt.
+    fn wait(&mut self, saved: Saved, key: [u8; 16]) {
+        self.pause = Some((Instant::now() + COLLECT_PAUSE, saved, key));
+        self.log(format!("Nova tentativa em {} s.", COLLECT_PAUSE.as_secs()));
+        self.status("collecting", None);
+    }
+
+    fn open(&mut self, saved: Saved, key: [u8; 16]) {
+        self.last_id += 1;
+        let id = self.last_id;
+        self.log(format!("Conectando a {} ({})...", saved.name, saved.address));
+        bt::connect(id, &saved.address);
+        self.link = Some(Link { id, saved, key, session: None, started: Instant::now() });
+    }
+
+    /// The connection ended without all the wanted data: tries again, or gives up.
+    fn not_collected(&mut self) {
+        let (Some(collection), Some(session)) = (self.collecting.as_mut(), self.link.as_ref().and_then(|l| l.session.as_ref())) else {
+            return;
+        };
+        let (requested, got_file) = session.attempt();
+        if collection.connection_ended(requested, got_file) && session.still_searching(collection.allowed()) {
+            self.stop_session();
+            if let Some(link) = self.link.take() {
+                bt::close(link.id);
+                self.wait(link.saved, link.key);
+            }
+            return;
+        }
+        // enough: stay connected, with the live readings
+        let session = self.link.as_mut().and_then(|l| l.session.as_mut());
+        let outputs = session.map(|s| s.stop_collecting(Instant::now())).unwrap_or_default();
+        self.apply(outputs);
+        self.collected();
+    }
+
+    /// The search is over: says what could not be fetched.
+    fn collected(&mut self) {
+        self.collecting = None;
+        let missing = self.link.as_ref().and_then(|l| l.session.as_ref()).map(Session::missing).unwrap_or_default();
+        let notice = collect::notice(missing);
+        self.log(notice.clone().unwrap_or_else(|| "Busca concluída; batimentos ao vivo ligados.".into()));
+        self.status("authenticated", notice);
+    }
+
     fn tick(&mut self) {
-        if self.retry.as_ref().is_some_and(|(at, ..)| Instant::now() >= *at) {
-            self.retry_now();
+        if self.pause.as_ref().is_some_and(|(at, ..)| Instant::now() >= *at) {
+            if let Some((_, saved, key)) = self.pause.take() {
+                self.open(saved, key);
+            }
         }
         let Some(link) = &mut self.link else { return };
         match &mut link.session {
             Some(session) => {
                 let outputs = session.tick(Instant::now());
                 self.apply(outputs);
-                let session = self.link.as_ref().and_then(|l| l.session.as_ref());
-                if session.is_some_and(|s| s.refresh_due(&mut self.schedule, Instant::now())) {
-                    self.refresh();
-                }
             }
             None if link.started.elapsed() > CONNECT_TIMEOUT => self.close(Some(
                 "Tempo esgotado ao abrir a conexão. Confira se o relógio está perto e se o Bluetooth do celular está desligado.".into(),
@@ -217,62 +253,19 @@ impl Worker {
         thread::sleep(Duration::from_millis(300));
     }
 
-    fn open(&mut self, saved: Saved, key: [u8; 16], quiet: bool) {
-        self.last_id += 1;
-        let id = self.last_id;
-        bt::connect(id, &saved.address);
-        self.link = Some(Link { id, saved, key, session: None, started: Instant::now(), quiet });
-    }
-
-    fn retry_now(&mut self) {
-        if let Some((_, saved, key)) = self.retry.take() {
-            self.log("Tentando reconectar...");
-            self.open(saved, key, true);
-        }
-    }
-
-    /// Connects again to fetch what is new, without clearing the screen.
-    fn refresh(&mut self) {
-        if self.link.is_none() {
-            return;
-        }
-        self.log("Reconectando para buscar dados novos...");
-        self.stop_session();
-        let Some(old) = self.link.take() else { return };
-        bt::close(old.id);
-        thread::sleep(RECONNECT_PAUSE);
-        self.open(old.saved, old.key, true);
-    }
-
     fn handle(&mut self, msg: Msg) {
         match msg {
             Msg::Connect { saved, key } => {
-                self.update_totals = true;
-                self.confirm_update = false;
-                self.schedule = Schedule::default();
-                self.retry = None;
                 if let Some(old) = self.link.take() {
                     bt::close(old.id);
                 }
-                self.log(format!("Conectando a {} ({})...", saved.name, saved.address));
+                self.collecting = Some(Collection::default());
+                self.pause = None;
                 if let Some(tray) = self.app.try_state::<tray::Tray>() {
                     tray.set_name(&saved.name);
                 }
                 self.status("connecting", None);
-                self.open(saved, key, false);
-            }
-            Msg::Refresh => {
-                self.confirm_update = true;
-                // a new round of reconnections for whatever is still missing
-                self.schedule = Schedule::default();
-                let session = self.link.as_ref().and_then(|l| l.session.as_ref());
-                // one file per connection: what is missing comes before newer totals
-                self.update_totals = !session.is_some_and(|s| s.missing().essential);
-                if session.is_some_and(Session::is_authenticated) {
-                    self.refresh();
-                } else {
-                    self.retry_now();
-                }
+                self.open(saved, key);
             }
             Msg::Note(text) => self.log(text),
             Msg::ShowSaved => self.show_saved(),
@@ -281,8 +274,8 @@ impl Worker {
                 let _ = reply.send(self.erase());
             }
             Msg::Disconnect { clean } => {
-                if self.link.is_some() || self.retry.is_some() {
-                    self.retry = None;
+                if self.link.is_some() || self.pause.is_some() {
+                    self.collecting = None;
                     self.stop_session();
                     self.close(None);
                     if clean {
@@ -305,12 +298,13 @@ impl Worker {
                             .unwrap_or_else(|| "PT".into());
                         let mut new = Session::new(link.key, nonce, region);
                         if let Ok(dir) = self.app.path().app_data_dir() {
-                            // looking from far enough ahead, the saved totals are already old
-                            let ahead = if std::mem::take(&mut self.update_totals) { data::SUMMARY_MAX_AGE * 2 } else { Duration::ZERO };
-                            new.set_saved_files(data::saved_files(&dir, SystemTime::now() + ahead));
-                            new.set_need_spo2(!data::has_spo2(&dir));
+                            new.set_saved_files(data::saved_files(&dir, SystemTime::now()));
                         }
                         new.set_oldest_file(data::oldest_kept(SystemTime::now()));
+                        if let Some(collection) = &self.collecting {
+                            let has_spo2 = self.app.path().app_data_dir().is_ok_and(|dir| data::has_spo2(&dir));
+                            new.set_collecting(!has_spo2, collection.allowed());
+                        }
                         let outputs = new.start(Instant::now());
                         link.session = Some(new);
                         self.log("Canal RFCOMM aberto.");
@@ -345,19 +339,20 @@ impl Worker {
                 Output::Log(text) => self.log(text),
                 Output::File(id, data) => self.store(id, &data),
                 Output::Fatal(message) => self.close(Some(message)),
-                // a quiet reconnection only reports its end
-                Output::Phase(Phase::Negotiating | Phase::Authenticating) if self.link.as_ref().is_some_and(|l| l.quiet) => {}
+                // between attempts the screen keeps saying it is collecting
+                Output::Phase(Phase::Negotiating | Phase::Authenticating) if self.collecting.as_ref().is_some_and(|c| c.connections() > 0) => {}
                 Output::Phase(Phase::Negotiating) => self.status("negotiating", None),
                 Output::Phase(Phase::Authenticating) => self.status("authenticating", None),
                 Output::Phase(Phase::Authenticated) => {
                     self.log("AUTENTICADO.");
-                    self.status("authenticated", None);
-                    self.schedule.connected();
+                    self.status(if self.collecting.is_some() { "collecting" } else { "authenticated" }, None);
                     self.save();
                     // what earlier sessions downloaded shows up now, not only on the next start
                     self.show_saved();
                 }
                 Output::Command { sent, command } => self.command(sent, *command),
+                Output::Collected(true) => self.collected(),
+                Output::Collected(false) => self.not_collected(),
             }
         }
     }
@@ -461,12 +456,7 @@ impl Worker {
             std::fs::write(dir.join(id.file_name()), data).map_err(|e| e.to_string())
         });
         match saved {
-            Ok(()) => {
-                self.log(format!("Arquivo salvo: {} ({} bytes).", id.file_name(), data.len()));
-                if std::mem::take(&mut self.confirm_update) {
-                    self.emit(UiEvent::Updated);
-                }
-            }
+            Ok(()) => self.log(format!("Arquivo salvo: {} ({} bytes).", id.file_name(), data.len())),
             Err(error) => self.log(format!("Não consegui salvar um arquivo de atividade: {error}")),
         }
     }
@@ -632,11 +622,6 @@ fn connect(commands: State<Commands>, account: State<Account>, address: String, 
 #[tauri::command]
 fn disconnect(commands: State<Commands>) -> Result<(), String> {
     send(&commands, Msg::Disconnect { clean: true })
-}
-
-#[tauri::command]
-fn refresh_watch(commands: State<Commands>) -> Result<(), String> {
-    send(&commands, Msg::Refresh)
 }
 
 /// "Abrir o MiBridge" in the menu bar panel.
@@ -806,7 +791,7 @@ pub fn run() {
             let handle = app.handle().clone();
             thread::spawn(move || {
                 let log = open_log(&handle);
-                Worker { app: handle, log, link: None, last_id: 0, replaying: false, schedule: Schedule::default(), retry: None, update_totals: false, confirm_update: false }.run(inbox);
+                Worker { app: handle, log, link: None, last_id: 0, replaying: false, collecting: None, pause: None }.run(inbox);
             });
             app.manage(Account::default());
             Ok(())
@@ -818,7 +803,6 @@ pub fn run() {
             forget_key,
             connect,
             disconnect,
-            refresh_watch,
             xiaomi_open,
             xiaomi_wait,
             show_saved,

@@ -117,30 +117,10 @@ describe("watch store", () => {
     expect(store().spo2.map((r) => r.value)).toEqual([99, 97, 96]);
   });
 
-  it("follows an update asked by the user until the data arrives", () => {
-    store().apply({ kind: "status", state: "authenticated", error: null });
-    store().startUpdate();
-    // the quiet reconnection reports only its end: that is not the data yet
-    store().apply({ kind: "status", state: "authenticated", error: null });
-    expect(store().update).toBe("running");
-    store().apply({ kind: "updated" });
-    expect(store().update).toBe("done");
-    store().endUpdate("idle");
-    expect(store().update).toBe("idle");
-  });
-
-  it("reports a failed update and ignores confirmations nobody waits for", () => {
-    for (const event of [
-      { kind: "status", state: "negotiating", error: "Não consegui reconectar" },
-      { kind: "status", state: "disconnected", error: null },
-    ] as const) {
-      store().startUpdate();
-      store().apply(event);
-      expect(store().update).toBe("failed");
-    }
-    store().endUpdate("idle");
-    store().apply({ kind: "updated" });
-    expect(store().update).toBe("idle");
+  it("counts what arrives while collecting as a sync", () => {
+    store().apply({ kind: "status", state: "collecting", error: null });
+    store().apply({ kind: "sleep", ...night(noon(29), 400) });
+    expect(store().lastSync).not.toBeNull();
   });
 
   it("drops old readings and the in-memory log after a cleaning", () => {

@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 use prost::Message;
 
 use super::activity::{Fetcher, Step};
+use super::collect::{Requested, Wanted};
 use super::crypto::{derive_block, hmac_sha256, Keys};
 use super::packet::{v1, v2, PacketV1, PacketV2, Parsed};
 use super::pb;
-use super::schedule::{Missing, Schedule};
 
 pub const TYPE_AUTH: u32 = 1;
 pub const TYPE_SYSTEM: u32 = 2;
@@ -32,6 +32,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const RESEND_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESENDS: u32 = 3;
 const BATTERY_INTERVAL: Duration = Duration::from_secs(60);
+/// How long a connection made to collect data waits for a file.
+pub const COLLECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Phase {
@@ -46,6 +48,9 @@ pub enum Output {
     Phase(Phase),
     Command { sent: bool, command: Box<pb::Command> },
     Log(String),
+    /// Only while collecting, and always last. `true`: the wanted data is here and the live
+    /// readings were started. `false`: this connection has nothing more to give.
+    Collected(bool),
     /// A downloaded activity file.
     File(crate::protocol::activity::FileId, Vec<u8>),
     /// The session cannot continue; the caller must close the link.
@@ -71,7 +76,15 @@ pub struct Session {
     deadline: Option<Instant>,
     next_battery: Option<Instant>,
     activity: Fetcher,
-    authenticated_at: Option<Instant>,
+    /// Looking for sleep and SpO2: the live readings wait, to keep the watch free.
+    collecting: bool,
+    /// The data the search may still ask for.
+    allowed: Wanted,
+    collect_deadline: Option<Instant>,
+    /// The live readings were asked for.
+    live: bool,
+    /// The first file asked for, and whether any file arrived.
+    attempt: (Requested, bool),
     dead: bool,
 }
 
@@ -96,7 +109,11 @@ impl Session {
             deadline: None,
             next_battery: None,
             activity: Fetcher::default(),
-            authenticated_at: None,
+            collecting: false,
+            allowed: Wanted::default(),
+            collect_deadline: None,
+            live: false,
+            attempt: (Requested::Nothing, false),
             dead: false,
         }
     }
@@ -115,21 +132,54 @@ impl Session {
         self.activity.set_oldest(oldest);
     }
 
-    /// This Mac has no SpO2 measurement yet: spot readings are wanted soon.
-    pub fn set_need_spo2(&mut self, need: bool) {
-        self.activity.set_need_spo2(need);
+    /// Makes this connection one that looks for the last night and an SpO2 measurement.
+    /// Call before the authentication.
+    pub fn set_collecting(&mut self, need_spo2: bool, allowed: Wanted) {
+        self.collecting = true;
+        self.allowed = allowed;
+        self.activity.set_need_spo2(need_spo2);
+        self.activity.search(allowed);
     }
 
-    /// What the watch listed that this Mac does not have.
-    pub fn missing(&self) -> Missing {
+    /// The wanted data the watch has and this Mac does not.
+    pub fn missing(&self) -> Wanted {
         self.activity.missing()
     }
 
-    /// Time to get new data: the caller should close the link and connect again.
-    pub fn refresh_due(&self, schedule: &mut Schedule, now: Instant) -> bool {
-        let Some(at) = self.authenticated_at else { return false };
-        // never in the middle of a file
-        !self.dead && !self.activity.receiving() && schedule.due(now.saturating_duration_since(at), self.activity.missing())
+    /// Whether there is missing data that may still be asked for.
+    pub fn still_searching(&self, allowed: Wanted) -> bool {
+        let missing = self.missing();
+        (missing.night && allowed.night) || (missing.spo2 && allowed.spo2)
+    }
+
+    pub fn attempt(&self) -> (Requested, bool) {
+        self.attempt
+    }
+
+    /// Gives up the collection and starts the live readings.
+    pub fn stop_collecting(&mut self, now: Instant) -> Vec<Output> {
+        if std::mem::take(&mut self.collecting) {
+            self.collect_deadline = None;
+        } else if self.live {
+            return vec![];
+        }
+        self.start_live(now);
+        self.drain()
+    }
+
+    fn start_live(&mut self, now: Instant) {
+        if !std::mem::replace(&mut self.live, true) {
+            self.request(TYPE_HEALTH, HEALTH_REALTIME_START, now);
+        }
+    }
+
+    fn finish_collecting(&mut self, found: bool, now: Instant) {
+        self.collecting = false;
+        self.collect_deadline = None;
+        if found {
+            self.start_live(now);
+        }
+        self.out.push(Output::Collected(found));
     }
 
     /// Call once the RFCOMM channel is open: asks for the protocol version.
@@ -210,6 +260,9 @@ impl Session {
         if !self.dead {
             let steps = self.activity.tick(now);
             self.on_activity(steps, now);
+        }
+        if !self.dead && !self.activity.receiving() && self.collect_deadline.is_some_and(|d| now >= d) {
+            self.finish_collecting(false, now);
         }
         self.drain()
     }
@@ -420,14 +473,17 @@ impl Session {
             Some(AUTH_NONCE) => self.on_watch_nonce(command, now),
             Some(AUTH_STEP3) if self.keys.is_some() => {
                 self.phase = Phase::Authenticated;
-                self.authenticated_at = Some(now);
                 self.deadline = None;
                 self.next_battery = Some(now + BATTERY_INTERVAL);
                 self.out.push(Output::Phase(Phase::Authenticated));
                 self.request(TYPE_SYSTEM, SYSTEM_DEVICE_INFO, now);
                 self.request(TYPE_SYSTEM, SYSTEM_STATE_GET, now);
                 self.request(TYPE_SYSTEM, SYSTEM_BATTERY, now);
-                self.request(TYPE_HEALTH, HEALTH_REALTIME_START, now);
+                if self.collecting {
+                    self.collect_deadline = Some(now + COLLECT_TIMEOUT);
+                } else {
+                    self.start_live(now);
+                }
                 self.request_today(now);
             }
             _ => {}
@@ -457,19 +513,32 @@ impl Session {
         } else {
             let steps = self.activity.start(now);
             self.on_activity(steps, now);
+            if self.collecting && !self.still_searching(self.allowed) {
+                self.finish_collecting(true, now);
+            }
         }
     }
 
     fn on_activity(&mut self, steps: Vec<Step>, now: Instant) {
+        let received = steps.iter().any(|step| matches!(step, Step::File(..)));
         for step in steps {
             match step {
                 Step::Request(id) => {
+                    if self.attempt.0 == Requested::Nothing {
+                        self.attempt.0 = self.activity.purpose(id);
+                    }
                     let health = pb::Health { activity_request_file_ids: Some(id.0.to_vec()), ..Default::default() };
                     self.send_health(HEALTH_FETCH_FILE, Some(health), now);
                 }
                 Step::File(id, data) => self.out.push(Output::File(id, data)),
                 Step::Problem(text) => self.log(text),
                 Step::Done { received, failed } => self.log(format!("Histórico baixado: {received} arquivo(s), {failed} falha(s).")),
+            }
+        }
+        if received {
+            self.attempt.1 = true;
+            if self.collecting {
+                self.finish_collecting(!self.still_searching(self.allowed), now);
             }
         }
     }
@@ -515,7 +584,6 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::schedule::{BURST, QUICK, SLOW};
 
     const SECRET: [u8; 16] = [7; 16];
     const PHONE: [u8; 16] = [1; 16];
@@ -677,16 +745,25 @@ mod tests {
         assert!(sent(&out).is_empty());
     }
 
-    const FILE: [u8; 7] = [0x00, 0x40, 0x0c, 0x6b, 0xf4, 5, 1];
+    const NIGHT: [u8; 7] = [0x00, 0x40, 0x0c, 0x6b, 0xf4, 2, 0b0_01000_00];
 
-    fn authenticated(now: Instant) -> Session {
+    /// A session looking for sleep and SpO2, past the handshake.
+    fn collecting(need_spo2: bool, now: Instant) -> (Session, Vec<Output>) {
         let mut session = Session::new(SECRET, PHONE, "PT".into());
+        session.set_collecting(need_spo2, Wanted { night: true, spo2: true });
         session.start(now);
         session.receive(&version_reply(2), now);
         session.receive(&PacketV2 { kind: v2::SESSION_CONFIG, seq: 0, payload: vec![2] }.encode(), now);
         session.receive(&v2_from_watch(0, 1, nonce_reply().encode_to_vec()), now);
-        session.receive(&v2_from_watch(1, 1, auth_ok().encode_to_vec()), now);
-        session
+        let out = session.receive(&v2_from_watch(1, 1, auth_ok().encode_to_vec()), now);
+        (session, out)
+    }
+
+    /// Subtypes of the health commands the app sent.
+    fn health_sent(out: &[Output]) -> Vec<u32> {
+        out.iter()
+            .filter_map(|o| match o { Output::Command { sent: true, command } if command.r#type == TYPE_HEALTH => command.subtype, _ => None })
+            .collect()
     }
 
     /// The watch answers a file list request (1 today, 2 past).
@@ -704,37 +781,99 @@ mod tests {
         out
     }
 
-    /// The watch delivers one file per connection, so the app keeps reconnecting.
-    #[test]
-    fn asks_to_reconnect_in_seconds_while_today_is_missing() {
-        let now = Instant::now();
-        let mut session = authenticated(now);
-        let mut schedule = Schedule::default();
-        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &FILE, now);
-        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
-        assert!(!session.refresh_due(&mut schedule, now + BURST - Duration::from_secs(1)));
-        assert!(session.refresh_due(&mut schedule, now + BURST));
-    }
-
-    #[test]
-    fn does_not_reconnect_in_the_middle_of_a_file() {
-        let now = Instant::now();
-        let mut session = authenticated(now);
-        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &FILE, now);
-        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
-        // block 1 of 2 arrives right before the time is up
-        let later = now + QUICK - Duration::from_secs(1);
+    fn send_file(session: &mut Session, id: [u8; 7], now: Instant) -> Vec<Output> {
+        let mut data = id.to_vec();
+        data.extend([0, 42]);
+        data.extend(crate::protocol::activity::crc32(&data).to_le_bytes());
+        let mut block = vec![1, 0, 1, 0];
+        block.extend(&data);
         let mut payload = vec![5, 2];
-        payload.extend(ctr_from_watch(&[2, 0, 1, 0, 9, 9]));
-        session.receive(&PacketV2 { kind: v2::DATA, seq: 4, payload }.encode(), later);
-        assert!(!session.refresh_due(&mut Schedule::default(), now + QUICK));
+        payload.extend(ctr_from_watch(&block));
+        session.receive(&PacketV2 { kind: v2::DATA, seq: 4, payload }.encode(), now)
+    }
+
+    fn collected(out: &[Output]) -> Vec<bool> {
+        out.iter().filter_map(|o| match o { Output::Collected(done) => Some(*done), _ => None }).collect()
     }
 
     #[test]
-    fn nothing_to_reconnect_before_authentication() {
+    fn while_collecting_the_live_readings_wait_and_one_file_ends_the_connection() {
         let now = Instant::now();
-        let session = v2_awaiting_nonce(now);
-        assert!(!session.refresh_due(&mut Schedule::default(), now + SLOW));
+        let (mut session, out) = collecting(true, now);
+        assert_eq!(health_sent(&out), [HEALTH_FETCH_TODAY]);
+        let spot = [0x00, 0x40, 0x0c, 0x6b, 0xf4, 1, 0b0_00110_00];
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &[NIGHT, spot].concat(), now);
+        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        let out = send_file(&mut session, NIGHT, now);
+        // still no SpO2: nothing live, and the caller should disconnect
+        assert_eq!(collected(&out), [false]);
+        assert!(!health_sent(&out).contains(&HEALTH_REALTIME_START));
+        assert!(matches!(out.last(), Some(Output::Collected(false))));
+    }
+
+    #[test]
+    fn collecting_ends_with_the_live_readings_once_the_data_is_here() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(false, now);
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &NIGHT, now);
+        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        let out = send_file(&mut session, NIGHT, now);
+        assert_eq!(collected(&out), [true]);
+        assert!(health_sent(&out).contains(&HEALTH_REALTIME_START));
+    }
+
+    #[test]
+    fn nothing_to_collect_starts_the_live_readings_at_once() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(false, now);
+        session.set_saved_files(vec![NIGHT]);
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &NIGHT, now);
+        let out = file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        assert_eq!(collected(&out), [true]);
+        assert!(health_sent(&out).contains(&HEALTH_REALTIME_START));
+    }
+
+    #[test]
+    fn collecting_gives_up_on_a_silent_connection() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(true, now);
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &NIGHT, now);
+        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        assert!(collected(&session.tick(now + COLLECT_TIMEOUT - Duration::from_secs(1))).is_empty());
+        assert_eq!(collected(&session.tick(now + COLLECT_TIMEOUT)), [false]);
+        assert!(collected(&session.tick(now + COLLECT_TIMEOUT * 2)).is_empty());
+    }
+
+    #[test]
+    fn live_readings_can_be_started_when_the_collection_is_abandoned() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(true, now);
+        assert_eq!(health_sent(&session.stop_collecting(now)), [HEALTH_REALTIME_START]);
+        assert!(session.stop_collecting(now).is_empty());
+    }
+
+    #[test]
+    fn tells_what_the_connection_tried() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(true, now);
+        assert_eq!(session.attempt(), (Requested::Nothing, false));
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &NIGHT, now);
+        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        assert_eq!(session.attempt(), (Requested::Night, false));
+        send_file(&mut session, NIGHT, now);
+        assert_eq!(session.attempt(), (Requested::Night, true));
+    }
+
+    /// Data given up is not waited for.
+    #[test]
+    fn what_was_given_up_does_not_keep_the_search_going() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(false, now);
+        session.set_collecting(false, Wanted { night: false, spo2: false });
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &NIGHT, now);
+        let out = file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        assert_eq!(collected(&out), [true]);
+        assert!(session.missing().night);
     }
 
     #[test]

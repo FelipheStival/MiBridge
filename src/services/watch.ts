@@ -12,8 +12,6 @@ export const showSavedHistory = () => invoke<void>("show_saved");
 export const connectWatch = (address: string, name: string, key: string) =>
   invoke<void>("connect", { address, name, key });
 export const disconnectWatch = () => invoke<void>("disconnect");
-/** Reconecta para buscar o que há de novo, sem limpar a tela. */
-export const refreshWatch = () => invoke<void>("refresh_watch");
 export const getSavedWatch = () => invoke<SavedWatch>("saved_watch");
 export const forgetKey = () => invoke<void>("forget_key");
 export const eraseWatchData = () => invoke<void>("erase_watch_data");

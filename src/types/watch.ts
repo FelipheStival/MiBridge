@@ -1,4 +1,4 @@
-export type Status = "disconnected" | "connecting" | "negotiating" | "authenticating" | "authenticated";
+export type Status = "disconnected" | "connecting" | "negotiating" | "authenticating" | "collecting" | "authenticated";
 export type Device = { address: string; name: string };
 export type SavedWatch = { address: string; name: string } | null;
 export type Battery = { level: number; charging: boolean | null };

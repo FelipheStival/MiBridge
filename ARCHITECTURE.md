@@ -86,14 +86,14 @@ Não há roteador: `uiStore.screen` escolhe entre início, assistente e painel.
    bateria, dados em tempo real e a lista de arquivos de atividade.
 5. Os arquivos são pedidos um por vez, até 3 tentativas cada: primeiro os que ainda não estão no
    Mac (o resumo mais recente, a última noite, o último SpO2 e os demais), depois os já salvos.
-   O resumo mais recente volta a contar como faltante após 12 minutos. Cada arquivo é conferido
+   O resumo mais recente volta a contar como faltante após 10 minutos. Cada arquivo é conferido
    por CRC, salvo e enviado à interface. Como o relógio às vezes entrega só o primeiro, cada
    reconexão traz algo novo.
-6. O `Worker` reconecta sem limpar a tela, conforme `protocol/schedule.rs`: a cada 5 segundos
-   enquanto faltar o resumo de hoje, a última noite ou um SpO2 (até 10 vezes); depois a cada 15
-   minutos, com uma conexão extra 1 minuto depois para um arquivo antigo. **Atualizar agora**
-   reconecta na hora. A conexão do **Sincronizar** começa pelo resumo do dia; a do **Atualizar agora** também, a
-   não ser que ainda falte algo essencial, que então vem primeiro. Uma reconexão que falha é repetida após 30 s, 1 min e 5 min.
+6. Se faltar a última noite ou um SpO2, a conexão do **Sincronizar** entra em modo de busca:
+   os batimentos ao vivo ficam desligados, o app recebe um arquivo, desconecta e tenta de novo
+   30 segundos depois. Cada dado é pedido em no máximo 3 conexões; falhas de conexão são
+   repetidas até 3 vezes seguidas (`protocol/collect.rs`). No fim, fica conectado, liga os
+   batimentos e avisa o que não conseguiu.
 
 ## Dados no Mac
 
@@ -124,5 +124,8 @@ notificações. As regras de alarme ficam.
 - Depois do primeiro arquivo, o relógio pode ficar de 50 s a alguns minutos sem responder. A
   causa não foi confirmada; uma suspeita é a falta da confirmação de recebimento.
 - O histórico não é separado por relógio, e o app guarda um relógio por vez.
-- A cada reconexão o sensor leva cerca de 13 segundos para voltar a medir.
+- Fora do modo de busca não há reconexão automática: reconectar logo após fechar a conexão já deixou o canal sem
+  conseguir enviar, e a escrita seguinte travou o app inteiro (`writeAsync` na thread
+  principal, em `native/bt.m`). Por isso o modo de busca fica 30 segundos desconectado entre as
+  tentativas, e ao reconectar à mão convém esperar alguns segundos.
 - Detalhe por horário, treinos, trajeto por GPS e reconexão após uma queda não existem.

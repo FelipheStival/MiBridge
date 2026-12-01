@@ -7,7 +7,7 @@ export function RemoveWatch({ device }: { device: Device }) {
   const [asking, setAsking] = useState(false);
   const status = useWatchStore((s) => s.status);
   // removing halfway through a connection could save the key again
-  const connecting = status !== "disconnected" && status !== "authenticated";
+  const connecting = status !== "disconnected" && status !== "authenticated" && status !== "collecting";
 
   if (!asking)
     return (

@@ -118,9 +118,11 @@ Ao conectar, o app baixa os arquivos de atividade do relógio (sem confirmar o r
 e os guarda em `~/Library/Application Support/local.relogiomac/atividade/`. São dados de saúde.
 Hoje ele lê o resumo diário (versão 5), o sono (versão 2) e as medições de SpO2 feitas no
 relógio (versão 1); clique em um cartão do painel para ver os detalhes. Detalhe por horário, as
-demais medições manuais, treinos e reconexão após uma queda ainda não existem. Enquanto está
-conectado, o app reconecta sozinho para buscar dados novos: a cada poucos segundos no começo,
-enquanto faltar o essencial, e depois a cada 15 minutos. **Atualizar agora** busca na hora.
+demais medições manuais, treinos e reconexão após uma queda ainda não existem.
+
+Como o relógio costuma entregar um arquivo por conexão, quando falta o sono ou o SpO2 o app
+tenta de novo a cada 30 segundos, com os batimentos ao vivo pausados, no máximo 3 vezes para
+cada um.
 
 Só os últimos 7 dias são baixados. Ao clicar em **Desconectar**, os logs de sessão e o que for
 mais antigo que isso são apagados deste Mac.

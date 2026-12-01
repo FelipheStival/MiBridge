@@ -5,8 +5,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use super::collect::{Requested, Wanted};
 use super::manual;
-use super::schedule::Missing;
 
 /// The watch has been seen taking 50 s between the first file and the rest.
 pub const FILE_TIMEOUT: Duration = Duration::from_secs(75);
@@ -61,11 +61,12 @@ pub struct Fetcher {
     deadline: Option<Instant>,
     /// Files this Mac already has, asked for after the missing ones.
     saved: Vec<[u8; ID_LEN]>,
-    /// Times of the newest daily summary and night the watch listed.
-    newest_summary: Option<u32>,
-    newest_night: Option<u32>,
+    /// The newest night the watch listed.
+    newest_night: Option<[u8; ID_LEN]>,
     /// No SpO2 measurement on this Mac yet.
     need_spo2: bool,
+    /// Set while searching: the data that may still be asked for.
+    search: Option<Wanted>,
     /// Files from before this time are left on the watch.
     oldest: u32,
     /// Requests made for the current file.
@@ -122,21 +123,33 @@ impl Fetcher {
         self.need_spo2 = need;
     }
 
-    /// What the watch still holds that this Mac does not.
-    pub fn missing(&self) -> Missing {
-        let mut missing = Missing { essential: false, any: false };
-        for id in self.current.iter().chain(&self.queue).filter(|id| !self.saved.contains(&id.0)) {
-            let time = Some(id.timestamp());
-            missing.any = true;
-            missing.essential |= match (id.kind(), id.subtype(), id.detail()) {
-                (0, 0, 1) => time == self.newest_summary,
-                (0, 8, 0) => time == self.newest_night,
-                // only the content tells whether a file has SpO2
-                (0, 6, 0) => self.need_spo2,
-                _ => false,
-            };
+    /// Orders the download for a search of `wanted`. Call before the lists arrive.
+    pub fn search(&mut self, wanted: Wanted) {
+        self.search = Some(wanted);
+    }
+
+    /// The last night and an SpO2 measurement that the watch has and this Mac does not.
+    /// Meaningful once the lists have arrived.
+    pub fn missing(&self) -> Wanted {
+        let night = self.newest_night.is_some_and(|id| !self.saved.contains(&id));
+        // only the content tells whether a file of spot readings has SpO2
+        let spot = self.current.iter().chain(&self.queue).any(|id| Self::is_spot(id) && !self.saved.contains(&id.0));
+        Wanted { night, spo2: self.need_spo2 && spot }
+    }
+
+    /// What a request for this file is trying to get.
+    pub fn purpose(&self, id: FileId) -> Requested {
+        if self.newest_night == Some(id.0) {
+            Requested::Night
+        } else if self.need_spo2 && Self::is_spot(&id) {
+            Requested::Spot
+        } else {
+            Requested::Other
         }
-        missing
+    }
+
+    fn is_spot(id: &FileId) -> bool {
+        (id.kind(), id.subtype(), id.detail()) == (0, 6, 0)
     }
 
     /// Tells which files need not come first. Call before the lists arrive.
@@ -168,15 +181,20 @@ impl Fetcher {
             self.queue.iter().filter(same).map(FileId::timestamp).max()
         };
         let (today, night, spot) = (newest(0, 1), newest(8, 0), newest(6, 0));
-        self.newest_summary = self.newest_summary.max(today);
-        self.newest_night = self.newest_night.max(night);
+        if let Some(id) = self.queue.iter().filter(|id| (id.kind(), id.subtype(), id.detail()) == (0, 8, 0)).max_by_key(|id| id.timestamp()) {
+            if self.newest_night.is_none_or(|known| FileId(known).timestamp() < id.timestamp()) {
+                self.newest_night = Some(id.0);
+            }
+        }
         let saved = &self.saved;
+        let search = self.search;
+        let spo2 = search.is_some_and(|wanted| wanted.spo2) && self.need_spo2;
         self.queue.make_contiguous().sort_by_key(|id| {
             let time = Some(id.timestamp());
             let group = match (id.kind(), id.subtype(), id.detail()) {
                 (0, 0, 1) if time == today => 0,
-                (0, 8, 0) if time == night => 1,
-                (0, 6, 0) if time == spot => 2,
+                (0, 8, 0) if time == night && search.is_none_or(|wanted| wanted.night) => 1,
+                (0, 6, 0) if time == spot || spo2 => 2,
                 (0, 6 | 8, 0) => 3,
                 (0, 0, 1) => 4,
                 _ => 5,
@@ -224,6 +242,7 @@ impl Fetcher {
         }
         let mut id = FileId([0; ID_LEN]);
         id.0.copy_from_slice(&file[..ID_LEN]);
+        self.saved.push(id.0);
         if (id.kind(), id.subtype(), id.detail()) == (0, 6, 0) && !manual::spo2(&file).is_empty() {
             self.need_spo2 = false;
         }
@@ -291,39 +310,51 @@ mod tests {
         assert_eq!(order, [summary, sleep, manual, older_manual, older_sleep, details]);
     }
 
-    /// What the screen needs: today's totals, the last night and an SpO2 measurement.
     #[test]
-    fn tells_what_is_still_missing() {
+    fn tells_which_wanted_data_is_still_on_the_watch() {
+        let now = Instant::now();
         let id = |time: u8, flags: u8| [time, 0x40, 0x0c, 0x6b, 0xf4, 1, flags];
-        let (summary, night, old_night, spot) = (id(9, 1), id(8, 0b0_01000_00), id(2, 0b0_01000_00), id(7, 0b0_00110_00));
-        let missing = |saved: &[[u8; 7]], need_spo2: bool| {
+        let (night, old_night, spot) = (id(8, 0b0_01000_00), id(2, 0b0_01000_00), id(7, 0b0_00110_00));
+        let listed = |saved: &[[u8; 7]], need_spo2: bool, ids: &[[u8; 7]]| {
             let mut fetcher = Fetcher::default();
             fetcher.set_saved(saved.to_vec());
             fetcher.set_need_spo2(need_spo2);
-            fetcher.add_ids(&[summary, night, old_night, spot].concat());
-            let missing = fetcher.missing();
-            (missing.essential, missing.any)
+            fetcher.add_ids(&ids.concat());
+            fetcher
         };
-        assert_eq!(missing(&[night, old_night, spot], false), (true, true));
-        assert_eq!(missing(&[summary, old_night, spot], false), (true, true));
-        assert_eq!(missing(&[summary, night], true), (true, true));
-        assert_eq!(missing(&[summary, night], false), (false, true));
-        assert_eq!(missing(&[summary, night, old_night, spot], true), (false, false));
+        let missing = |fetcher: &Fetcher| (fetcher.missing().night, fetcher.missing().spo2);
+        let all = [night, old_night, spot];
+        assert_eq!(missing(&listed(&[night], false, &all)), (false, false));
+        assert_eq!(missing(&listed(&[old_night], false, &all)), (true, false));
+        assert_eq!(missing(&listed(&[night], true, &all)), (false, true));
+        // no file left that could have it: nothing to wait for
+        assert_eq!(missing(&listed(&[night, spot], true, &all)), (false, false));
+
+        // the last night arrives, then a file with a sample: time, type 2 (SpO2), value
+        let mut fetcher = listed(&[], true, &all);
+        fetcher.start(now);
+        fetcher.chunk(&parts(&file(night, &[1]), 100)[0], now);
+        assert_eq!(missing(&fetcher), (false, true));
+        fetcher.chunk(&parts(&file(spot, &[0xe0, 1, 0, 0, 0, 2, 97]), 100)[0], now);
+        assert_eq!(missing(&fetcher), (false, false));
     }
 
+    /// While searching, what is wanted comes before older nights, and a night that was
+    /// given up no longer takes the single answer of the connection.
     #[test]
-    fn a_received_file_is_no_longer_missing() {
-        let now = Instant::now();
-        let id = |time: u8| [time, 0x40, 0x0c, 0x6b, 0xf4, 1, 0b0_00110_00];
-        let mut fetcher = Fetcher::default();
-        fetcher.set_need_spo2(true);
-        fetcher.add_ids(&[id(2), id(3)].concat());
-        fetcher.start(now);
-        // header byte, then one sample: time, type 2 (SpO2), value
-        let data = file(id(3), &[0xe0, 1, 0, 0, 0, 2, 97]);
-        fetcher.chunk(&parts(&data, 100)[0], now);
-        let missing = fetcher.missing();
-        assert_eq!((missing.essential, missing.any), (false, true));
+    fn the_search_asks_first_for_what_it_still_wants() {
+        let id = |time: u8, flags: u8| [time, 0x40, 0x0c, 0x6b, 0xf4, 1, flags];
+        let (summary, night, spot) = (id(9, 1), id(5, 0b0_01000_00), id(6, 0b0_00110_00));
+        let (older_night, older_spot) = (id(4, 0b0_01000_00), id(3, 0b0_00110_00));
+        let order = |wanted: Wanted| {
+            let mut fetcher = Fetcher::default();
+            fetcher.set_need_spo2(true);
+            fetcher.search(wanted);
+            fetcher.add_ids(&[older_spot, older_night, spot, night, summary].concat());
+            fetcher.queue.iter().map(|f| f.0).collect::<Vec<_>>()
+        };
+        assert_eq!(order(Wanted { night: true, spo2: true }), [summary, night, spot, older_spot, older_night]);
+        assert_eq!(order(Wanted { night: false, spo2: true }), [summary, spot, older_spot, night, older_night]);
     }
 
     /// Old files stay on the watch: downloading them again would undo the cleaning.

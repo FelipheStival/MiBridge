@@ -30,11 +30,4 @@ export const watchActions = {
     report(watch.connectWatch(device.address, device.name, key));
   },
   disconnect: () => report(watch.disconnectWatch()),
-  refresh: () => {
-    useWatchStore.getState().startUpdate();
-    report(watch.refreshWatch().catch((error) => {
-      useWatchStore.getState().endUpdate("failed");
-      throw error;
-    }));
-  },
 };

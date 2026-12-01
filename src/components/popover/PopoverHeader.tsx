@@ -17,7 +17,7 @@ export function PopoverHeader() {
         <h1>{saved ? displayName(saved.name) : "Nenhum relógio"}</h1>
         <small>
           <StatusDot on={connected} busy={!idle} />
-          {connected ? "Conectado" : idle ? "Desconectado" : "Conectando..."}
+          {connected ? "Conectado" : idle ? "Desconectado" : status === "collecting" ? "Buscando dados..." : "Conectando..."}
         </small>
       </div>
     </header>

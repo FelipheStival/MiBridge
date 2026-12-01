@@ -16,6 +16,4 @@ export type WatchEvent =
   | ({ kind: "spo2" } & Spo2Reading)
   | ({ kind: "alarm" } & AlarmEvent)
   /** Old data was deleted: everything from before `before` (Unix seconds) and the log. */
-  | { kind: "pruned"; before: number }
-  /** A file arrived after "Atualizar agora". */
-  | { kind: "updated" };
+  | { kind: "pruned"; before: number };

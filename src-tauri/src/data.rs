@@ -4,9 +4,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 /// How long a saved daily summary counts as up to date.
-// longer than the quick reconnections together, so they fetch what is missing, and shorter
-// than the periodic one, so that one brings today's totals up to date
-pub const SUMMARY_MAX_AGE: Duration = Duration::from_secs(12 * 60);
+pub const SUMMARY_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 
 /// How much history is kept when the watch is disconnected.
 pub const KEEP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -123,9 +121,6 @@ mod tests {
         assert_eq!(sorted(saved_files(&root, now)), [old_summary, summary, sleep]);
         // today's totals keep changing on the watch: after a while they are asked for again
         assert_eq!(sorted(saved_files(&root, now + SUMMARY_MAX_AGE * 2)), [old_summary, sleep]);
-        // fresh through the reconnections in seconds, old again at the periodic one
-        use crate::protocol::schedule::{BURST, QUICK_LIMIT, SLOW};
-        assert!(SUMMARY_MAX_AGE > BURST * QUICK_LIMIT * 2 && SUMMARY_MAX_AGE < SLOW);
         fs::remove_dir_all(&root).unwrap();
         assert!(saved_files(&root, now).is_empty());
     }
