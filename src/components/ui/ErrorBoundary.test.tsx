@@ -9,7 +9,6 @@ const app = vi.hoisted(() => ({ broken: { screen: false, sidebar: false }, start
 vi.mock("../../hooks/database/useDatabase", () => ({
   useDatabase: () => useEffect(() => (app.started++, () => void app.stopped++), []),
 }));
-vi.mock("../../hooks/database/useBackgroundProbe", () => ({ useBackgroundProbe: () => {} }));
 vi.mock("../../hooks/watch/useWatch", () => ({ useWatchEvents: () => {} }));
 vi.mock("../../hooks/database/useHistory", () => ({ useHistory: () => {} }));
 vi.mock("../../hooks/watch/useSavedWatch", () => ({ useSavedWatchSync: () => {} }));

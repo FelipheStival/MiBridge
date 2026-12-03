@@ -8,7 +8,6 @@ import { PulseWaves } from "./components/watch3d/PulseWaves";
 import { useSavedWatchSync } from "./hooks/watch/useSavedWatch";
 import { useAlarmEngine } from "./hooks/alarm/useAlarmEngine";
 import { useAlarms } from "./hooks/alarm/useAlarms";
-import { useBackgroundProbe } from "./hooks/database/useBackgroundProbe";
 import { useDatabase } from "./hooks/database/useDatabase";
 import { useHistory } from "./hooks/database/useHistory";
 import { useWatchEvents } from "./hooks/watch/useWatch";
@@ -19,7 +18,6 @@ const SCREENS = { home: HomeScreen, setup: SetupScreen, device: DeviceScreen };
 
 export default function App() {
   useDatabase();
-  useBackgroundProbe();
   useWatchEvents();
   useHistory();
   useSavedWatchSync();
