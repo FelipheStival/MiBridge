@@ -1,0 +1,35 @@
+name: Device report / Testei no meu relógio
+description: Tell us how MiBridge worked on your watch or band (English or Portuguese).
+title: "[device] "
+body:
+  - type: markdown
+    attributes:
+      value: "**Do not paste keys, Bluetooth addresses, serial numbers or unreviewed logs.** / Não cole chaves, endereços, números de série nem logs sem revisar."
+  - type: input
+    id: model
+    attributes:
+      label: Model / Modelo
+      placeholder: Redmi Watch 5 Active
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: MiBridge and macOS versions / Versões
+    validations:
+      required: true
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What worked / O que funcionou
+      options:
+        - label: Connection / Conexão
+        - label: Battery and live readings / Bateria e dados ao vivo
+        - label: Daily summary / Resumo diário
+        - label: Sleep / Sono
+        - label: SpO2
+        - label: Workouts / Treinos
+  - type: textarea
+    id: notes
+    attributes:
+      label: Problems and notes / Problemas e observações
