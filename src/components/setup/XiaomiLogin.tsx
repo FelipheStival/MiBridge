@@ -1,4 +1,4 @@
-import { useXiaomiLogin } from "../../hooks/useXiaomiLogin";
+import { useXiaomiLogin } from "../../hooks/xiaomi/useXiaomiLogin";
 import { ErrorBanner } from "../ui/ErrorBanner";
 
 export function XiaomiLogin() {

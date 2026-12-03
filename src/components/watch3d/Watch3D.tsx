@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createScene } from "./scene";
 
-/** A watch that turns on its own and can be dragged around. */
 export function Watch3D({ bpm }: { bpm?: number }) {
   const container = useRef<HTMLDivElement>(null);
   const latest = useRef(bpm);

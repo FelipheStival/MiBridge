@@ -1,4 +1,4 @@
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { DayDetail } from "./DayDetail";
 import { Spo2Readings } from "./Spo2Readings";
 

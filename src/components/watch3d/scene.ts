@@ -1,12 +1,11 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { drag, type Rotation } from "../../helpers/rotation";
+import { rotationHelper, type Rotation } from "../../helpers/rotation/rotation.helper";
 import { createFace } from "./face";
 import { createWatch } from "./model";
 
 const SPIN = 0.5; // radians per second
 
-/** Draws the turning watch inside `container`. Throws when WebGL is not available. */
 export function createScene(container: HTMLElement, heartRate: () => number | undefined) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -46,7 +45,7 @@ export function createScene(container: HTMLElement, heartRate: () => number | un
   };
   const move = (e: PointerEvent) => {
     if (!pointer) return;
-    rotation = drag(rotation, e.clientX - pointer.x, e.clientY - pointer.y);
+    rotation = rotationHelper.drag(rotation, e.clientX - pointer.x, e.clientY - pointer.y);
     pointer = { x: e.clientX, y: e.clientY };
   };
   const up = () => (pointer = null);

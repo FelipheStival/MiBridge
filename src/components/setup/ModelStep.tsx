@@ -1,4 +1,4 @@
-import { MODELS } from "../../helpers/models";
+import { MODELS } from "../../helpers/models/models.helper";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useUiStore } from "../../stores/uiStore";
 

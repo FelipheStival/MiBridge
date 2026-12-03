@@ -25,9 +25,11 @@ ctr = "0.9"
 hmac = "0.12"
 sha2 = "0.10"
 sha1 = "0.10"
+md-5 = "0.10"
 rand = "0.8"
 base64 = "0.22"
 chrono = "0.4"
 ureq = "2"
+rusqlite = { version = "0.43.0", features = ["bundled", "limits"] }
 
 [workspace]

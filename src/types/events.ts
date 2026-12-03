@@ -1,7 +1,5 @@
-import type { AlarmEvent } from "./alarm";
-import type { Battery, CommandRow, Day, Device, DeviceInfo, LogLine, Night, Spo2Reading, Stats, Status } from "./watch";
+import type { Battery, CommandRow, Day, Device, DeviceInfo, LogLine, Night, PendingNight, Spo2Reading, Stats, Status, Upload, WatchFace, Workout, WorkoutSummary } from "./watch";
 
-/** What the Rust side sends on the `relogio` event. */
 export type WatchEvent =
   | ({ kind: "found" } & Device)
   | { kind: "scanDone"; error: string | null }
@@ -13,7 +11,12 @@ export type WatchEvent =
   | ({ kind: "stats" } & Stats)
   | ({ kind: "day" } & Day)
   | ({ kind: "sleep" } & Night)
+  | ({ kind: "sleepPending" } & PendingNight)
+  | ({ kind: "workout" } & Workout)
+  | ({ kind: "workoutSummary" } & WorkoutSummary)
   | ({ kind: "spo2" } & Spo2Reading)
-  | ({ kind: "alarm" } & AlarmEvent)
-  /** Old data was deleted: everything from before `before` (Unix seconds) and the log. */
-  | { kind: "pruned"; before: number };
+  | ({ kind: "upload" } & Upload)
+  | { kind: "faces"; faces: WatchFace[] }
+  | { kind: "logsCleared" };
+
+export type RelogioEvent = WatchEvent;

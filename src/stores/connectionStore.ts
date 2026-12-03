@@ -1,17 +1,13 @@
 import { create } from "zustand";
-import { MODELS } from "../helpers/models";
+import { MODELS } from "../helpers/models/models.helper";
 import type { Device, SavedWatch } from "../types/watch";
 
 type ConnectionStore = {
-  /** Chosen model, used to filter the Bluetooth list. */
   model: string;
-  /** Address picked in the list. */
   selected: string;
-  /** Key typed by the user; empty means "use the fetched or saved one". */
   key: string;
   showAll: boolean;
   saved: SavedWatch;
-  /** The watch of the latest connection attempt. */
   target: Device | null;
   setModel: (model: string) => void;
   setSelected: (selected: string) => void;

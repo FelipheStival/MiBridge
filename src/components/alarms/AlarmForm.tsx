@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { METRICS, metricUnit, parseLimits } from "../../helpers/alarm";
+import { alarmHelper, METRICS } from "../../helpers/alarm/alarm.helper";
 import type { AlarmMetric, AlarmOp, AlarmRule } from "../../types/alarm";
 import { Select } from "../ui/Select";
 import { METRIC_ICON } from "./metricIcon";
@@ -11,7 +11,6 @@ const OP_OPTIONS: { value: AlarmOp; label: string }[] = [
 ];
 
 type Props = {
-  /** A regra em edição; `null` cria uma nova. */
   rule: AlarmRule | null;
   onSave: (rule: AlarmRule) => void;
   onCancel: () => void;
@@ -22,7 +21,7 @@ export function AlarmForm({ rule, onSave, onCancel }: Props) {
   const [op, setOp] = useState<AlarmOp>(rule?.op ?? "above");
   const [threshold, setThreshold] = useState(String(rule?.threshold ?? 100));
   const [every, setEvery] = useState(String(rule?.intervalMinutes ?? 10));
-  const limits = parseLimits(threshold, every);
+  const limits = alarmHelper.parseLimits(threshold, every);
 
   const save = () => {
     if (limits) onSave({ id: rule?.id ?? crypto.randomUUID(), metric, op, ...limits, enabled: true });
@@ -45,7 +44,7 @@ export function AlarmForm({ rule, onSave, onCancel }: Props) {
           <span>Condição</span>
           <Select value={op} options={OP_OPTIONS} onChange={setOp} icon={op === "above" ? "arrowUp" : "arrowDown"} />
         </label>
-        <NumberField label="Limiar" icon="target" unit={metricUnit(metric)} step="any" value={threshold} onChange={setThreshold} />
+        <NumberField label="Limiar" icon="target" unit={alarmHelper.metricUnit(metric)} step="any" value={threshold} onChange={setThreshold} />
         <NumberField label="Intervalo" icon="clock" unit="min" min={1} step={1} value={every} onChange={setEvery} />
       </form>
       <div className="alarm-config-actions">

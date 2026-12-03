@@ -9,6 +9,8 @@ pub mod v1 {
     pub const CHANNEL_PROTO_RX: u8 = 1;
     pub const CHANNEL_PROTO_TX: u8 = 2;
     pub const CHANNEL_ACTIVITY: u8 = 3;
+    /// Bulk data to the watch (watch faces).
+    pub const CHANNEL_MASS: u8 = 5;
     pub const DATA_PLAIN: u8 = 0;
     pub const DATA_ENCRYPTED: u8 = 1;
     pub const DATA_AUTH: u8 = 2;
@@ -24,6 +26,8 @@ pub mod v2 {
     pub const SESSION_CONFIG: u8 = 2;
     pub const DATA: u8 = 3;
     pub const CHANNEL_PROTOBUF: u8 = 1;
+    /// Bulk data to the watch; not encrypted.
+    pub const CHANNEL_DATA: u8 = 2;
     pub const CHANNEL_ACTIVITY: u8 = 5;
     pub const OPCODE_PLAINTEXT: u8 = 1;
     pub const OPCODE_ENCRYPTED: u8 = 2;

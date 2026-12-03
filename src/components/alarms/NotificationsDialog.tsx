@@ -1,6 +1,6 @@
 import { useEffect } from "react";
-import { useNow } from "../../hooks/useNow";
-import { useAlarmStore } from "../../stores/alarmStore";
+import { useNow } from "../../hooks/ui/useNow";
+import { useAlarmStore } from "../../stores/alarm/alarmStore";
 import { DetailDialog } from "../ui/DetailDialog";
 import { EmptyState } from "../ui/EmptyState";
 import { NotificationCard } from "./NotificationCard";

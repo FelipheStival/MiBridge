@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 
-/** A grid of labelled values; missing ones show a dash. */
 export function Facts({ items }: { items: [string, ReactNode][] }) {
   return (
     <dl className="facts">

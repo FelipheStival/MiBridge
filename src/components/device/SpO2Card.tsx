@@ -1,5 +1,5 @@
-import { dayDate, moment } from "../../helpers/format";
-import { useWatchStore } from "../../stores/watchStore";
+import { formatHelper } from "../../helpers/format/format.helper";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { Meter } from "../charts/Meter";
 import { MetricCard } from "./MetricCard";
 
@@ -14,7 +14,7 @@ export function SpO2Card({ onOpen }: { onOpen: () => void }) {
       onOpen={onOpen}
       icon="air"
       title="Oxigenação (SpO2)"
-      subtitle={latest ? `Medido em ${moment(latest.timestamp)}` : day ? `Média de ${dayDate(day)}` : "Sem dados"}
+      subtitle={latest ? `Medido em ${formatHelper.moment(latest.timestamp)}` : day ? `Média de ${formatHelper.dayDate(day)}` : "Sem dados"}
       tag={day?.stressAvg != null ? `Estresse ${day.stressAvg}` : undefined}
       value={value != null ? `${value}%` : null}
       unit="sat"

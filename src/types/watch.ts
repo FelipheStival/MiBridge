@@ -1,5 +1,14 @@
 export type Status = "disconnected" | "connecting" | "negotiating" | "authenticating" | "collecting" | "authenticated";
 export type Device = { address: string; name: string };
+export type Upload = {
+  state: "sending" | "installed" | "unconfirmed" | "failed";
+  percent: number;
+  id: string;
+  name: string;
+  message: string | null;
+};
+export type SavedFace = { id: string; name: string; createdAt: number; preview: string };
+export type WatchFace = { id: string; name: string; active: boolean; canDelete: boolean };
 export type SavedWatch = { address: string; name: string } | null;
 export type Battery = { level: number; charging: boolean | null };
 export type DeviceInfo = { model: string; firmware: string; serial: string };
@@ -27,7 +36,6 @@ export type Day = {
   spo2Avg: number | null;
 };
 
-/** A measurement taken on the watch, outside the daily summary. */
 export type Spo2Reading = { timestamp: number; value: number };
 
 export type Night = {
@@ -38,6 +46,22 @@ export type Night = {
   light: number;
   rem: number;
   deep: number;
-  /** [stage, minutes] in order from `start`: 0 awake, 1 light, 2 deep, 3 REM. */
   stages: [number, number][];
 };
+
+export type PendingNight = { start: number; end: number };
+
+export type WorkoutSummary = {
+  start: number;
+  end: number;
+  sport: number;
+  sportCode: number;
+  activeSeconds: number;
+  calories: number;
+  caloriesTotal: number;
+  heartAvg: number;
+  heartMax: number;
+  heartMin: number;
+};
+
+export type Workout = { start: number; end: number; sport: number; heart: number[]; summary?: WorkoutSummary };

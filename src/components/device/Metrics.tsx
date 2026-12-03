@@ -4,8 +4,8 @@ import { HeartCard } from "./HeartCard";
 import { SleepCard } from "./SleepCard";
 import { SpO2Card } from "./SpO2Card";
 import { StepsCard } from "./StepsCard";
+import { WorkoutCard } from "./WorkoutCard";
 
-/** Os cartões de saúde; clicar em um abre os detalhes dele. */
 export function Metrics() {
   const [detail, setDetail] = useState<Metric | null>(null);
 
@@ -17,6 +17,7 @@ export function Metrics() {
         <StepsCard onOpen={() => setDetail("steps")} />
         <SleepCard onOpen={() => setDetail("sleep")} />
         <SpO2Card onOpen={() => setDetail("oxygen")} />
+        <WorkoutCard onOpen={() => setDetail("workout")} />
       </div>
       {detail && <MetricDetail metric={detail} onClose={() => setDetail(null)} />}
     </>

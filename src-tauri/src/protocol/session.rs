@@ -7,11 +7,12 @@ use std::time::{Duration, Instant};
 
 use prost::Message;
 
-use super::activity::{Fetcher, Step};
+use super::activity::{Fetcher, FileId, Step};
 use super::collect::{Requested, Wanted};
 use super::crypto::{derive_block, hmac_sha256, Keys};
 use super::packet::{v1, v2, PacketV1, PacketV2, Parsed};
 use super::pb;
+use super::upload::{Outcome, Step as UploadStep, Upload, TYPE_WATCHFACE, WATCHFACE_DELETE, WATCHFACE_LIST};
 
 pub const TYPE_AUTH: u32 = 1;
 pub const TYPE_SYSTEM: u32 = 2;
@@ -24,6 +25,7 @@ pub const SYSTEM_STATE_GET: u32 = 78;
 pub const HEALTH_FETCH_TODAY: u32 = 1;
 pub const HEALTH_FETCH_PAST: u32 = 2;
 pub const HEALTH_FETCH_FILE: u32 = 3;
+pub const HEALTH_FETCH_ACK: u32 = 5;
 pub const HEALTH_REALTIME_START: u32 = 45;
 pub const HEALTH_REALTIME_STOP: u32 = 46;
 
@@ -34,6 +36,8 @@ const MAX_RESENDS: u32 = 3;
 const BATTERY_INTERVAL: Duration = Duration::from_secs(60);
 /// How long a connection made to collect data waits for a file.
 pub const COLLECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a collecting connection that stays open waits for the next file.
+pub const STAY_PATIENCE: Duration = Duration::from_secs(180);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Phase {
@@ -55,6 +59,27 @@ pub enum Output {
     File(crate::protocol::activity::FileId, Vec<u8>),
     /// The session cannot continue; the caller must close the link.
     Fatal(String),
+    /// How a watch face upload is going.
+    Upload(UploadEvent),
+    /// The watch faces installed on the watch (the answer to `list_faces`).
+    Faces(Vec<FaceInfo>),
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct FaceInfo {
+    pub id: String,
+    pub name: String,
+    pub active: bool,
+    /// Faces that came with the watch cannot be deleted.
+    pub can_delete: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum UploadEvent {
+    /// 0 to 100.
+    Progress(u8),
+    /// The upload ended; the face's id and name go along.
+    Finished { outcome: Outcome, id: String, name: String },
 }
 
 pub struct Session {
@@ -76,15 +101,20 @@ pub struct Session {
     deadline: Option<Instant>,
     next_battery: Option<Instant>,
     activity: Fetcher,
-    /// Looking for sleep and SpO2: the live readings wait, to keep the watch free.
+    /// Looking for sleep and SpO2, in the background of the live readings.
     collecting: bool,
     /// The data the search may still ask for.
     allowed: Wanted,
     collect_deadline: Option<Instant>,
+    /// Keep the connection open after a file, waiting this long for the next one, while data
+    /// is still missing. `None`: the connection ends and the caller decides what comes next.
+    stay: Option<Duration>,
     /// The live readings were asked for.
     live: bool,
     /// The first file asked for, and whether any file arrived.
     attempt: (Requested, bool),
+    /// A watch face being sent.
+    upload: Option<Upload>,
     dead: bool,
 }
 
@@ -112,8 +142,10 @@ impl Session {
             collecting: false,
             allowed: Wanted::default(),
             collect_deadline: None,
+            stay: None,
             live: false,
             attempt: (Requested::Nothing, false),
+            upload: None,
             dead: false,
         }
     }
@@ -122,9 +154,63 @@ impl Session {
         self.phase == Phase::Authenticated
     }
 
+    pub fn is_uploading(&self) -> bool {
+        self.upload.is_some()
+    }
+
+    /// Starts sending a watch face (`.bin`) to the watch.
+    pub fn install_face(&mut self, bytes: Vec<u8>, now: Instant) -> Result<Vec<Output>, String> {
+        if !self.is_authenticated() || self.dead {
+            return Err("O relógio ainda não está conectado e autenticado.".into());
+        }
+        if self.upload.is_some() {
+            return Err("Já há um mostrador sendo enviado.".into());
+        }
+        let mut upload = Upload::new(bytes)?;
+        let steps = upload.start(now);
+        self.upload = Some(upload);
+        self.on_upload_steps(steps, now);
+        Ok(self.drain())
+    }
+
+    /// Asks the watch which faces it has; the answer comes as `Output::Faces`.
+    pub fn list_faces(&mut self, now: Instant) -> Result<Vec<Output>, String> {
+        if !self.is_authenticated() || self.dead {
+            return Err("O relógio ainda não está conectado e autenticado.".into());
+        }
+        self.request(TYPE_WATCHFACE, WATCHFACE_LIST, now);
+        Ok(self.drain())
+    }
+
+    /// Deletes a face from the watch; the list is asked again when the watch answers.
+    pub fn delete_face(&mut self, id: &str, now: Instant) -> Result<Vec<Output>, String> {
+        if !self.is_authenticated() || self.dead {
+            return Err("O relógio ainda não está conectado e autenticado.".into());
+        }
+        if self.upload.is_some() {
+            return Err("Espere o envio do mostrador terminar.".into());
+        }
+        if id.is_empty() || id.len() > 40 {
+            return Err("Identificador de mostrador inválido.".into());
+        }
+        let command = pb::Command {
+            r#type: TYPE_WATCHFACE,
+            subtype: Some(WATCHFACE_DELETE),
+            watchface: Some(pb::Watchface { watchface_id: Some(id.to_string()), ..Default::default() }),
+            ..Default::default()
+        };
+        self.send(command, now);
+        Ok(self.drain())
+    }
+
     /// Activity files this Mac already has: the missing ones are downloaded first.
     pub fn set_saved_files(&mut self, saved: Vec<[u8; 7]>) {
         self.activity.set_saved(saved);
+    }
+
+    /// Night files this Mac has but the watch had not finished: the last night is not one of them.
+    pub fn set_unfinished_files(&mut self, unfinished: Vec<[u8; 7]>) {
+        self.activity.set_unfinished(unfinished);
     }
 
     /// Activity files from before this Unix time are not downloaded.
@@ -139,6 +225,19 @@ impl Session {
         self.allowed = allowed;
         self.activity.set_need_spo2(need_spo2);
         self.activity.search(allowed);
+    }
+
+    /// While collecting, keeps the connection open after a file, waiting `patience` for the next.
+    pub fn set_stay_after_file(&mut self, patience: Option<Duration>) {
+        self.stay = patience;
+    }
+
+    /// Tells the watch that a file was saved (command 8/5). The watch then deletes it, and the
+    /// official app no longer receives it: call it only once the file is on disk.
+    pub fn acknowledge_file(&mut self, id: FileId, now: Instant) -> Vec<Output> {
+        let health = pb::Health { activity_sync_ack_file_ids: Some(id.0.to_vec()), ..Default::default() };
+        self.send_health(HEALTH_FETCH_ACK, Some(health), now);
+        self.drain()
     }
 
     /// The wanted data the watch has and this Mac does not.
@@ -230,6 +329,10 @@ impl Session {
     }
 
     pub fn tick(&mut self, now: Instant) -> Vec<Output> {
+        if self.upload.is_some() {
+            let steps = self.upload.as_mut().map(|u| u.poll(now)).unwrap_or_default();
+            self.on_upload_steps(steps, now);
+        }
         if self.dead {
             return vec![];
         }
@@ -284,6 +387,10 @@ impl Session {
     }
 
     fn fail(&mut self, message: String) {
+        if let Some(upload) = self.upload.as_mut() {
+            let steps = upload.abort(&message);
+            self.on_upload_steps(steps, Instant::now());
+        }
         self.dead = true;
         self.out.push(Output::Fatal(message));
     }
@@ -448,6 +555,49 @@ impl Session {
         }
     }
 
+    /// Bulk data for the watch (a part of a watch face).
+    fn send_data(&mut self, chunk: Vec<u8>, now: Instant) {
+        if self.v2 {
+            // not encrypted on this channel
+            let mut payload = vec![v2::CHANNEL_DATA, v2::OPCODE_PLAINTEXT];
+            payload.extend(chunk);
+            self.send_frame(payload, now);
+        } else if let Some(keys) = &self.keys {
+            // encrypted with counter 0 and no counter prefix, unlike the commands
+            let packet = PacketV1 {
+                channel: v1::CHANNEL_MASS,
+                flags: v1::FLAG,
+                opcode: v1::OPCODE_SEND,
+                serial: self.frame_serial,
+                data_type: v1::DATA_ENCRYPTED,
+                payload: keys.encrypt_ccm(0, &chunk),
+            };
+            self.frame_serial = self.frame_serial.wrapping_add(1);
+            self.out.push(Output::Write(packet.encode()));
+        }
+    }
+
+    fn on_upload_steps(&mut self, steps: Vec<UploadStep>, now: Instant) {
+        for step in steps {
+            match step {
+                UploadStep::Command(command) => self.send(*command, now),
+                UploadStep::Data(chunk) => self.send_data(chunk, now),
+                UploadStep::Progress(percent) => self.out.push(Output::Upload(UploadEvent::Progress(percent))),
+                UploadStep::Log(text) => self.log(text),
+                UploadStep::Finished(outcome) => {
+                    let Some(upload) = self.upload.take() else { continue };
+                    let face = upload.face().clone();
+                    if outcome == Outcome::Installed {
+                        // the face is on the watch: make it the one on the screen
+                        let command = upload.activate_command();
+                        self.send(command, now);
+                    }
+                    self.out.push(Output::Upload(UploadEvent::Finished { outcome, id: face.id, name: face.name }));
+                }
+            }
+        }
+    }
+
     fn send_frame(&mut self, payload: Vec<u8>, now: Instant) {
         let sequence = self.sequence;
         self.sequence = self.sequence.wrapping_add(1);
@@ -466,6 +616,31 @@ impl Session {
         if command.r#type == TYPE_HEALTH && self.is_authenticated() {
             return self.on_health(command, now);
         }
+        if self.is_authenticated() && command.r#type == TYPE_WATCHFACE {
+            match command.subtype {
+                Some(WATCHFACE_LIST) => {
+                    let list = command.watchface.and_then(|w| w.watchface_list).map(|l| l.watchface).unwrap_or_default();
+                    let faces = list
+                        .into_iter()
+                        .map(|f| FaceInfo {
+                            id: f.id.unwrap_or_default(),
+                            name: f.name.unwrap_or_default(),
+                            active: f.active.unwrap_or(false),
+                            can_delete: f.can_delete.unwrap_or(false),
+                        })
+                        .collect();
+                    return self.out.push(Output::Faces(faces));
+                }
+                Some(WATCHFACE_DELETE) => return self.request(TYPE_WATCHFACE, WATCHFACE_LIST, now),
+                _ => {}
+            }
+        }
+        if self.is_authenticated() && Upload::wants(&command) {
+            if let Some(upload) = self.upload.as_mut() {
+                let steps = upload.on_command(&command, now);
+                return self.on_upload_steps(steps, now);
+            }
+        }
         if command.r#type != TYPE_AUTH || self.phase != Phase::Authenticating {
             return;
         }
@@ -479,10 +654,10 @@ impl Session {
                 self.request(TYPE_SYSTEM, SYSTEM_DEVICE_INFO, now);
                 self.request(TYPE_SYSTEM, SYSTEM_STATE_GET, now);
                 self.request(TYPE_SYSTEM, SYSTEM_BATTERY, now);
+                // the live readings do not wait for the search: it can take minutes
+                self.start_live(now);
                 if self.collecting {
                     self.collect_deadline = Some(now + COLLECT_TIMEOUT);
-                } else {
-                    self.start_live(now);
                 }
                 self.request_today(now);
             }
@@ -538,7 +713,16 @@ impl Session {
         if received {
             self.attempt.1 = true;
             if self.collecting {
-                self.finish_collecting(!self.still_searching(self.allowed), now);
+                let done = !self.still_searching(self.allowed);
+                match self.stay {
+                    // more is wanted: the next file is already being asked for, and the
+                    // connection waits for it instead of ending
+                    Some(patience) if !done => {
+                        self.collect_deadline = Some(now + patience);
+                        self.log(format!("Esperando o próximo arquivo na mesma conexão (até {} s).", patience.as_secs()));
+                    }
+                    _ => self.finish_collecting(done, now),
+                }
             }
         }
     }
@@ -584,10 +768,7 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const SECRET: [u8; 16] = [7; 16];
-    const PHONE: [u8; 16] = [1; 16];
-    const WATCH: [u8; 16] = [2; 16];
+    use crate::protocol::testing::*;
 
     fn writes(out: &[Output]) -> Vec<Vec<u8>> {
         out.iter().filter_map(|o| match o { Output::Write(b) => Some(b.clone()), _ => None }).collect()
@@ -595,37 +776,9 @@ mod tests {
     fn fatal(out: &[Output]) -> Option<&str> {
         out.iter().find_map(|o| match o { Output::Fatal(m) => Some(m.as_str()), _ => None })
     }
-    fn version_reply(version: u8) -> Vec<u8> {
-        PacketV1 { channel: 0, flags: 0, opcode: 0, serial: 0, data_type: 0, payload: vec![version, 0, 0] }.encode()
-    }
-    /// Keys as the watch sees them (same derivation; directions are the app's).
-    fn keys() -> Keys {
-        Keys::from_block(&derive_block(&SECRET, &PHONE, &WATCH))
-    }
-    fn nonce_reply() -> pb::Command {
-        let hmac = hmac_sha256(&keys().decryption_key, &[&WATCH, &PHONE]).to_vec();
-        pb::Command {
-            r#type: 1,
-            subtype: Some(26),
-            auth: Some(pb::Account { device_verify: Some(pb::auth::DeviceVerify { nonce: WATCH.to_vec(), hmac }), ..Default::default() }),
-            ..Default::default()
-        }
-    }
-    fn auth_ok() -> pb::Command {
-        pb::Command { r#type: 1, subtype: Some(27), ..Default::default() }
-    }
     fn v1_from_watch(command: &pb::Command) -> Vec<u8> {
         PacketV1 { channel: 1, flags: 0, opcode: 2, serial: 0, data_type: 2, payload: command.encode_to_vec() }.encode()
     }
-    fn v2_from_watch(seq: u8, opcode: u8, body: Vec<u8>) -> Vec<u8> {
-        let mut payload = vec![1, opcode];
-        payload.extend(body);
-        PacketV2 { kind: v2::DATA, seq, payload }.encode()
-    }
-    fn v2_sent(frame: &[u8]) -> PacketV2 {
-        match PacketV2::parse(frame) { Parsed::Packet(p, _) => p, other => panic!("{other:?}") }
-    }
-
     /// Brings a V2 session up to the point where the watch must send its nonce.
     fn v2_awaiting_nonce(now: Instant) -> Session {
         let mut session = Session::new(SECRET, PHONE, "PT".into());
@@ -677,12 +830,6 @@ mod tests {
         assert!(out.iter().any(|o| matches!(o, Output::Command { sent: false, command } if **command == battery)));
     }
 
-    fn ctr_from_watch(data: &[u8]) -> Vec<u8> {
-        let k = keys();
-        let watch = Keys { encryption_key: k.decryption_key, ..k };
-        watch.encrypt_ctr(data)
-    }
-
     #[test]
     fn v1_handshake_encrypts_with_increasing_counter() {
         let now = Instant::now();
@@ -703,9 +850,10 @@ mod tests {
         assert_eq!(counters, [1, 2, 3, 4, 5]);
     }
 
-    /// Today's list, then the past one, then each file; the watch never gets an ack (8/5).
+    /// Today's list, then the past one, then each file. The session never acknowledges by
+    /// itself: whoever saves the file does (`acknowledge_file`).
     #[test]
-    fn activity_files_are_downloaded_without_acknowledging_them() {
+    fn the_session_does_not_acknowledge_files_by_itself() {
         let now = Instant::now();
         let mut session = Session::new(SECRET, PHONE, "PT".into());
         session.start(now);
@@ -797,40 +945,111 @@ mod tests {
     }
 
     #[test]
-    fn while_collecting_the_live_readings_wait_and_one_file_ends_the_connection() {
+    fn while_collecting_the_live_readings_run_and_one_file_ends_the_connection() {
         let now = Instant::now();
         let (mut session, out) = collecting(true, now);
-        assert_eq!(health_sent(&out), [HEALTH_FETCH_TODAY]);
+        // the live readings start with the session: the search does not wait for them
+        assert_eq!(health_sent(&out), [HEALTH_REALTIME_START, HEALTH_FETCH_TODAY]);
         let spot = [0x00, 0x40, 0x0c, 0x6b, 0xf4, 1, 0b0_00110_00];
         file_list(&mut session, 2, HEALTH_FETCH_TODAY, &[NIGHT, spot].concat(), now);
         file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
         let out = send_file(&mut session, NIGHT, now);
-        // still no SpO2: nothing live, and the caller should disconnect
+        // still no SpO2: the caller should disconnect, and the live readings are not asked twice
         assert_eq!(collected(&out), [false]);
         assert!(!health_sent(&out).contains(&HEALTH_REALTIME_START));
         assert!(matches!(out.last(), Some(Output::Collected(false))));
     }
 
+    /// The last night on the watch came back unfinished before: the search is for the one before.
     #[test]
-    fn collecting_ends_with_the_live_readings_once_the_data_is_here() {
+    fn an_unfinished_last_night_sends_the_search_to_the_night_before() {
+        let now = Instant::now();
+        let newest = [0x10, 0x40, 0x0c, 0x6b, 0xf4, 2, 0b0_01000_00];
+        let (mut session, _) = collecting(false, now);
+        session.set_unfinished_files(vec![newest]);
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &[newest, NIGHT].concat(), now);
+        let out = file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        let asked: Vec<Vec<u8>> = out
+            .iter()
+            .filter_map(|o| match o {
+                Output::Command { sent: true, command } => command.health.as_ref()?.activity_request_file_ids.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, [NIGHT.to_vec()]);
+        assert_eq!(session.attempt(), (Requested::Night, false));
+        assert_eq!(collected(&out), Vec::<bool>::new());
+    }
+
+    /// Staying: a file does not end the connection while data is missing, and the wait for the
+    /// next one starts over with each file.
+    #[test]
+    fn a_collecting_connection_can_stay_open_for_the_next_file() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(true, now);
+        session.set_stay_after_file(Some(STAY_PATIENCE));
+        let spot = [0x00, 0x40, 0x0c, 0x6b, 0xf4, 1, 0b0_00110_00];
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &[NIGHT, spot].concat(), now);
+        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        let later = now + Duration::from_secs(10);
+        let out = send_file(&mut session, NIGHT, later);
+        // the spot readings are still wanted: no end, and the next file is asked for
+        assert_eq!(collected(&out), Vec::<bool>::new());
+        assert!(health_sent(&out).contains(&HEALTH_FETCH_FILE));
+        // the old limit of the collection no longer applies; the new one counts from the file
+        assert!(collected(&session.tick(later + COLLECT_TIMEOUT * 2)).is_empty());
+        assert_eq!(collected(&session.tick(later + STAY_PATIENCE)), [false]);
+        assert!(collected(&session.tick(later + STAY_PATIENCE * 2)).is_empty());
+    }
+
+    #[test]
+    fn staying_open_still_ends_when_everything_wanted_is_here() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(false, now);
+        session.set_stay_after_file(Some(STAY_PATIENCE));
+        file_list(&mut session, 2, HEALTH_FETCH_TODAY, &NIGHT, now);
+        file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
+        let out = send_file(&mut session, NIGHT, now);
+        assert_eq!(collected(&out), [true]);
+        assert!(!health_sent(&out).contains(&HEALTH_REALTIME_START));
+    }
+
+    #[test]
+    fn a_file_is_acknowledged_to_the_watch_when_asked() {
+        let now = Instant::now();
+        let (mut session, _) = collecting(false, now);
+        let id = [0x10, 0x40, 0x0c, 0x6b, 0xf4, 5, 1];
+        let out = session.acknowledge_file(FileId(id), now);
+        let acks: Vec<_> = out
+            .iter()
+            .filter_map(|o| match o {
+                Output::Command { sent: true, command } => Some((command.r#type, command.subtype, command.health.as_ref()?.activity_sync_ack_file_ids.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(acks, [(TYPE_HEALTH, Some(HEALTH_FETCH_ACK), Some(id.to_vec()))]);
+        assert_eq!(writes(&out).len(), 1);
+    }
+
+    #[test]
+    fn collecting_ends_once_the_data_is_here_without_asking_for_the_live_readings_again() {
         let now = Instant::now();
         let (mut session, _) = collecting(false, now);
         file_list(&mut session, 2, HEALTH_FETCH_TODAY, &NIGHT, now);
         file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
         let out = send_file(&mut session, NIGHT, now);
         assert_eq!(collected(&out), [true]);
-        assert!(health_sent(&out).contains(&HEALTH_REALTIME_START));
+        assert!(!health_sent(&out).contains(&HEALTH_REALTIME_START));
     }
 
     #[test]
-    fn nothing_to_collect_starts_the_live_readings_at_once() {
+    fn nothing_to_collect_ends_the_search_at_once() {
         let now = Instant::now();
         let (mut session, _) = collecting(false, now);
         session.set_saved_files(vec![NIGHT]);
         file_list(&mut session, 2, HEALTH_FETCH_TODAY, &NIGHT, now);
         let out = file_list(&mut session, 3, HEALTH_FETCH_PAST, &[], now);
         assert_eq!(collected(&out), [true]);
-        assert!(health_sent(&out).contains(&HEALTH_REALTIME_START));
     }
 
     #[test]
@@ -845,10 +1064,10 @@ mod tests {
     }
 
     #[test]
-    fn live_readings_can_be_started_when_the_collection_is_abandoned() {
+    fn abandoning_the_collection_does_not_ask_for_the_live_readings_again() {
         let now = Instant::now();
         let (mut session, _) = collecting(true, now);
-        assert_eq!(health_sent(&session.stop_collecting(now)), [HEALTH_REALTIME_START]);
+        assert!(session.stop_collecting(now).is_empty());
         assert!(session.stop_collecting(now).is_empty());
     }
 
@@ -923,5 +1142,230 @@ mod tests {
         let ack = PacketV2 { kind: v2::ACK, seq: 0, payload: vec![] }.encode();
         session.receive(&ack, now);
         assert!(writes(&session.tick(now + Duration::from_secs(11))).is_empty());
+    }
+
+    /// A face-shaped file for the upload tests.
+    fn face_file(len: usize) -> Vec<u8> {
+        let mut bytes = vec![7u8; len];
+        bytes[..4].copy_from_slice(&[0x5a, 0xa5, 0x34, 0x12]);
+        bytes[0x28..0x34].copy_from_slice(b"123456789012");
+        bytes[0x68..0xa8].fill(0);
+        bytes[0x68..0x6c].copy_from_slice(b"Test");
+        bytes
+    }
+
+    fn v2_authenticated(now: Instant) -> Session {
+        let mut session = v2_awaiting_nonce(now);
+        session.receive(&v2_from_watch(0, 1, nonce_reply().encode_to_vec()), now);
+        session.receive(&v2_from_watch(1, 1, auth_ok().encode_to_vec()), now);
+        session
+    }
+
+    /// An answer from the watch, encrypted as in V2.
+    fn v2_answer(seq: u8, command: &pb::Command) -> Vec<u8> {
+        v2_from_watch(seq, 2, ctr_from_watch(&command.encode_to_vec()))
+    }
+
+    fn upload_events(out: &[Output]) -> Vec<&UploadEvent> {
+        out.iter().filter_map(|o| match o { Output::Upload(e) => Some(e), _ => None }).collect()
+    }
+
+    /// The commands the app sent, decrypted (V2).
+    fn v2_commands(out: &[Output]) -> Vec<pb::Command> {
+        writes(out)
+            .iter()
+            .filter_map(|f| {
+                let p = v2_sent(f);
+                (p.kind == v2::DATA && p.payload[0] == v2::CHANNEL_PROTOBUF)
+                    .then(|| pb::Command::decode(&keys().encrypt_ctr(&p.payload[2..])[..]).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lists_and_deletes_faces() {
+        let now = Instant::now();
+        let mut session = v2_authenticated(now);
+        let out = session.list_faces(now).unwrap();
+        let sent = v2_commands(&out);
+        assert_eq!((sent[0].r#type, sent[0].subtype), (4, Some(0)));
+
+        let list = pb::Command {
+            r#type: 4,
+            subtype: Some(0),
+            watchface: Some(pb::Watchface {
+                watchface_list: Some(pb::WatchfaceList {
+                    watchface: vec![
+                        pb::WatchfaceInfo { id: Some("111".into()), name: Some("De fábrica".into()), active: Some(true), can_delete: Some(false), ..Default::default() },
+                        pb::WatchfaceInfo { id: Some("222".into()), name: Some("Meu".into()), active: Some(false), can_delete: Some(true), ..Default::default() },
+                    ],
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = session.receive(&v2_answer(2, &list), now);
+        let faces: Vec<&Vec<FaceInfo>> = out.iter().filter_map(|o| match o { Output::Faces(f) => Some(f), _ => None }).collect();
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0][1], FaceInfo { id: "222".into(), name: "Meu".into(), active: false, can_delete: true });
+
+        let out = session.delete_face("222", now).unwrap();
+        let sent = v2_commands(&out);
+        assert_eq!((sent[0].r#type, sent[0].subtype), (4, Some(2)));
+        assert_eq!(sent[0].watchface.as_ref().unwrap().watchface_id.as_deref(), Some("222"));
+
+        // the watch confirms: the app asks for the list again
+        let done = pb::Command { r#type: 4, subtype: Some(2), watchface: Some(pb::Watchface { ack: Some(1), ..Default::default() }), ..Default::default() };
+        let out = session.receive(&v2_answer(3, &done), now);
+        assert!(v2_commands(&out).iter().any(|c| (c.r#type, c.subtype) == (4, Some(0))));
+    }
+
+    #[test]
+    fn deleting_needs_a_session_and_no_upload() {
+        let now = Instant::now();
+        let mut early = Session::new(SECRET, PHONE, "PT".into());
+        assert!(early.delete_face("1", now).is_err());
+        assert!(early.list_faces(now).is_err());
+        let mut session = v2_authenticated(now);
+        assert!(session.delete_face("", now).is_err());
+        session.install_face(face_file(1000), now).unwrap();
+        assert!(session.delete_face("222", now).unwrap_err().contains("envio"));
+    }
+
+    #[test]
+    fn an_upload_needs_an_authenticated_session_and_only_one_at_a_time() {
+        let now = Instant::now();
+        let mut early = Session::new(SECRET, PHONE, "PT".into());
+        assert!(early.install_face(face_file(1000), now).unwrap_err().contains("autenticado"));
+
+        let mut session = v2_authenticated(now);
+        assert!(session.install_face(vec![1, 2, 3], now).is_err());
+        assert!(!session.is_uploading());
+        session.install_face(face_file(1000), now).unwrap();
+        assert!(session.is_uploading());
+        assert!(session.install_face(face_file(1000), now).unwrap_err().contains("Já há"));
+    }
+
+    /// The whole thing in V2 against a watch that agrees: 4/4, 22/0, plain data parts on
+    /// channel 2, the installed notice, and the face made active.
+    #[test]
+    fn v2_upload_from_request_to_installed() {
+        let now = Instant::now();
+        let mut session = v2_authenticated(now);
+        let bytes = face_file(5000);
+
+        let out = session.install_face(bytes.clone(), now).unwrap();
+        let sent = v2_commands(&out);
+        assert_eq!((sent[0].r#type, sent[0].subtype), (4, Some(4)));
+
+        let accept = pb::Command {
+            r#type: 4,
+            subtype: Some(4),
+            watchface: Some(pb::Watchface { install_status: Some(0), ..Default::default() }),
+            ..Default::default()
+        };
+        let out = session.receive(&v2_answer(2, &accept), now);
+        assert_eq!(v2_commands(&out).iter().map(|c| (c.r#type, c.subtype)).collect::<Vec<_>>(), [(22, Some(0))]);
+
+        let ack = pb::Command {
+            r#type: 22,
+            subtype: Some(0),
+            data_upload: Some(pb::DataUpload {
+                data_upload_ack: Some(pb::DataUploadAck { errno: Some(0), resume_position: Some(0), chunk_size: Some(1024), ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = session.receive(&v2_answer(3, &ack), now);
+        let mut data: Vec<Vec<u8>> = writes(&out)
+            .iter()
+            .map(|f| v2_sent(f))
+            .filter(|p| p.kind == v2::DATA && p.payload[0] == v2::CHANNEL_DATA)
+            .map(|p| {
+                assert_eq!(p.payload[1], v2::OPCODE_PLAINTEXT);
+                p.payload[2..].to_vec()
+            })
+            .collect();
+        let mut done = out;
+        while data.len() < (2 + 16 + 4 + 5000 + 4usize).div_ceil(1020) {
+            done = session.tick(now);
+            data.extend(writes(&done).iter().map(|f| v2_sent(f)).filter(|p| p.payload[0] == v2::CHANNEL_DATA).map(|p| p.payload[2..].to_vec()));
+        }
+        assert!(data.iter().all(|p| p.len() <= 1024));
+        assert!(upload_events(&done).iter().any(|e| matches!(e, UploadEvent::Progress(100))));
+
+        let finish = pb::Command {
+            r#type: 4,
+            subtype: Some(5),
+            watchface: Some(pb::Watchface {
+                watchface_install_finish: Some(pb::WatchfaceInstallFinish { id: Some("123456789012".into()), unknown2: Some(3), ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = session.receive(&v2_answer(4, &finish), now);
+        assert!(matches!(upload_events(&out)[..], [UploadEvent::Finished { outcome: Outcome::Installed, id, name }] if id == "123456789012" && name == "Test"));
+        let set = v2_commands(&out);
+        assert_eq!((set[0].r#type, set[0].subtype), (4, Some(1)));
+        assert_eq!(set[0].watchface.as_ref().unwrap().watchface_id.as_deref(), Some("123456789012"));
+        assert!(!session.is_uploading());
+    }
+
+    #[test]
+    fn v1_data_parts_are_encrypted_with_counter_zero_and_no_prefix() {
+        let now = Instant::now();
+        let mut session = Session::new(SECRET, PHONE, "PT".into());
+        session.start(now);
+        session.receive(&version_reply(1), now);
+        session.receive(&v1_from_watch(&nonce_reply()), now);
+        session.receive(&v1_from_watch(&auth_ok()), now);
+        session.install_face(face_file(3000), now).unwrap();
+
+        // the watch's side of the keys; the app decrypts what comes in with counter 0, as the Java code does
+        let watch = Keys { encryption_key: keys().decryption_key, encryption_nonce: keys().decryption_nonce, ..keys() };
+        let accept = pb::Command {
+            r#type: 4,
+            subtype: Some(4),
+            watchface: Some(pb::Watchface { install_status: Some(0), ..Default::default() }),
+            ..Default::default()
+        };
+        let payload0 = watch.encrypt_ccm(0, &accept.encode_to_vec());
+        let out = session.receive(&PacketV1 { channel: 1, flags: 0, opcode: 2, serial: 0, data_type: 1, payload: payload0 }.encode(), now);
+        assert!(!writes(&out).is_empty(), "the 22/0 request goes out");
+
+        let ack = pb::Command {
+            r#type: 22,
+            subtype: Some(0),
+            data_upload: Some(pb::DataUpload {
+                data_upload_ack: Some(pb::DataUploadAck { errno: Some(0), resume_position: Some(0), chunk_size: None, ..Default::default() }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let out = session.receive(&PacketV1 { channel: 1, flags: 0, opcode: 2, serial: 1, data_type: 1, payload: watch.encrypt_ccm(0, &ack.encode_to_vec()) }.encode(), now);
+        let parts: Vec<PacketV1> = writes(&out)
+            .iter()
+            .filter_map(|f| match PacketV1::parse(f) { Parsed::Packet(p, _) => Some(p), _ => None })
+            .filter(|p| p.channel == v1::CHANNEL_MASS)
+            .collect();
+        assert!(!parts.is_empty());
+        for part in &parts {
+            assert_eq!((part.opcode, part.data_type), (v1::OPCODE_SEND, v1::DATA_ENCRYPTED));
+            // counter 0 and nothing before the ciphertext: the watch's decryption recovers the part
+            let plain = Keys { decryption_key: keys().encryption_key, decryption_nonce: keys().encryption_nonce, ..keys() }.decrypt_ccm(&part.payload).unwrap();
+            assert!(plain.len() <= 2048);
+            assert_eq!(u16::from_le_bytes([plain[2], plain[3]]), 1 + parts.iter().position(|p| std::ptr::eq(p, part)).unwrap() as u16);
+        }
+    }
+
+    #[test]
+    fn a_fatal_error_fails_the_upload() {
+        let now = Instant::now();
+        let mut session = v2_authenticated(now);
+        session.install_face(face_file(1000), now).unwrap();
+        session.fail("caiu".into());
+        let out = session.drain();
+        assert!(matches!(upload_events(&out)[..], [UploadEvent::Finished { outcome: Outcome::Failed(m), .. }] if m == "caiu"));
+        assert!(!session.is_uploading());
     }
 }

@@ -1,5 +1,5 @@
-import { dayDate } from "../../helpers/format";
-import { useWatchStore } from "../../stores/watchStore";
+import { formatHelper } from "../../helpers/format/format.helper";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { StepBars } from "../charts/StepBars";
 import { MetricCard } from "./MetricCard";
 
@@ -12,7 +12,7 @@ export function StepsCard({ onOpen }: { onOpen: () => void }) {
       onOpen={onOpen}
       icon="steps"
       title="Passos e Atividade"
-      subtitle={day ? dayDate(day) : "Sem dados"}
+      subtitle={day ? formatHelper.dayDate(day) : "Sem dados"}
       tag={day?.standingHours != null ? `${day.standingHours} h em pé` : undefined}
       value={day?.steps?.toLocaleString("pt-BR")}
       unit="passos"

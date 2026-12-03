@@ -1,13 +1,14 @@
-import { duration } from "../../helpers/format";
-import { useWatchStore } from "../../stores/watchStore";
+import { formatHelper } from "../../helpers/format/format.helper";
+import { metricsHelper } from "../../helpers/metrics/metrics.helper";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { Tile } from "./Tile";
 
-/** Os últimos valores lidos do relógio. */
 export function PopoverReadings() {
   const battery = useWatchStore((s) => s.battery);
   const live = useWatchStore((s) => s.heartHistory.at(-1));
   const day = useWatchStore((s) => s.days[0]);
   const night = useWatchStore((s) => s.nights[0]);
+  const pending = useWatchStore((s) => s.pendingNight);
 
   return (
     <div className="grid">
@@ -22,8 +23,8 @@ export function PopoverReadings() {
       <Tile
         icon="moon"
         name="Sono"
-        value={night ? duration(night.total) : null}
-        note={night ? `profundo ${duration(night.deep)}` : undefined}
+        value={night ? formatHelper.duration(night.total) : pending ? formatHelper.duration(metricsHelper.inBedMinutes(pending)) : null}
+        note={night ? `profundo ${formatHelper.duration(night.deep)}` : pending ? "na cama, calculando fases" : undefined}
       />
       <Tile icon="flame" name="Calorias" value={day?.activeCalories} note="kcal ativas" />
       <Tile icon="clock" name="Em pé" value={day?.standingHours != null ? `${day.standingHours} h` : null} />

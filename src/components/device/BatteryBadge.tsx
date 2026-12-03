@@ -1,4 +1,4 @@
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { Meter } from "../charts/Meter";
 import { Icon } from "../ui/Icon";
 

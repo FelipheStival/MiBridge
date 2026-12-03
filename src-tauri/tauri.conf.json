@@ -12,7 +12,7 @@
   "app": {
     "macOSPrivateApi": true,
     "windows": [{ "title": "MiBridge", "width": 1280, "height": 860, "minWidth": 1000, "minHeight": 640,
-      "transparent": true },
+      "transparent": true, "backgroundThrottling": "disabled" },
       { "label": "popover", "url": "index.html#popover", "width": 340, "height": 640, "visible": false,
       "decorations": false, "transparent": true, "resizable": false, "alwaysOnTop": true,
       "skipTaskbar": true, "visibleOnAllWorkspaces": true }],

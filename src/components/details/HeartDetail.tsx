@@ -1,4 +1,4 @@
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { Sparkline } from "../charts/Sparkline";
 import { DayDetail } from "./DayDetail";
 
@@ -23,7 +23,7 @@ export function HeartDetail() {
           <p className="label">
             Ao vivo · {history.length} leituras, de {Math.min(...history)} a {Math.max(...history)} bpm
           </p>
-          <Sparkline values={history} height={60} label="Leituras ao vivo" />
+          <Sparkline values={history} height={60} label="Leituras ao vivo" format={(bpm) => `${bpm} bpm`} />
         </div>
       )}
     </DayDetail>

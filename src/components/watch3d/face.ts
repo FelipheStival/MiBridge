@@ -4,7 +4,6 @@ import * as THREE from "three";
 const WIDTH = 410;
 const HEIGHT = 502;
 
-/** The watch screen: a canvas used as a texture, showing the time and the live heart rate. */
 export function createFace() {
   const canvas = document.createElement("canvas");
   canvas.width = WIDTH;
@@ -15,7 +14,6 @@ export function createFace() {
   texture.anisotropy = 8;
   let shown = "";
 
-  /** Redraws when something changed; returns whether it did. */
   const draw = (bpm: number | undefined, now = new Date()) => {
     const time = now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
     const date = now.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit", month: "short" });

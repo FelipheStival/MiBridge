@@ -5,12 +5,10 @@ type Props = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "onChange" | "
   label: string;
   icon: IconName;
   unit: string;
-  /** Texto e não número: um campo numérico controlado vira 0 ao ser apagado. */
   value: string;
   onChange: (value: string) => void;
 };
 
-/** Campo numérico com ícone à esquerda e unidade à direita. */
 export function NumberField({ label, icon, unit, value, onChange, ...input }: Props) {
   return (
     <label className="field">

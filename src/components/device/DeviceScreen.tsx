@@ -1,4 +1,4 @@
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { ErrorBanner } from "../ui/ErrorBanner";
 import { DeviceHeader } from "./DeviceHeader";
 import { Metrics } from "./Metrics";

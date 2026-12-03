@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { removeWatch } from "../../hooks/useRemoveWatch";
-import { useWatchStore } from "../../stores/watchStore";
+import { removeWatch } from "../../hooks/watch/useRemoveWatch";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import type { Device } from "../../types/watch";
 
 export function RemoveWatch({ device }: { device: Device }) {

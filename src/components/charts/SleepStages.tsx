@@ -1,10 +1,9 @@
-import { duration } from "../../helpers/format";
-import { sleepShares } from "../../helpers/metrics";
+import { formatHelper } from "../../helpers/format/format.helper";
+import { metricsHelper } from "../../helpers/metrics/metrics.helper";
 import type { Night } from "../../types/watch";
 
-/** Proporção das fases de uma noite, com a legenda. */
 export function SleepStages({ night }: { night: Night }) {
-  const shares = sleepShares(night);
+  const shares = metricsHelper.sleepShares(night);
   const stages = [
     ["awake", "Acordado", night.awake],
     ["light", "Leve", night.light],
@@ -22,7 +21,7 @@ export function SleepStages({ night }: { night: Night }) {
       <div className="legend">
         {stages.map(([id, name, minutes]) => (
           <small key={id}>
-            <i className={id} /> {name} {duration(minutes)}
+            <i className={id} /> {name} {formatHelper.duration(minutes)}
           </small>
         ))}
       </div>

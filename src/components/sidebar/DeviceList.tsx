@@ -1,12 +1,11 @@
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useUiStore } from "../../stores/uiStore";
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import type { Device } from "../../types/watch";
 import { Icon } from "../ui/Icon";
 import { DeviceRow } from "./DeviceRow";
 
-/** O relógio em uso e o salvo, quando são diferentes. */
-export function DeviceList({ onAlarms }: { onAlarms: () => void }) {
+export function DeviceList({ onAlarms, onFaces }: { onAlarms: () => void; onFaces: () => void }) {
   const { screen, go } = useUiStore();
   const saved = useConnectionStore((s) => s.saved);
   const target = useConnectionStore((s) => s.target);
@@ -39,6 +38,7 @@ export function DeviceList({ onAlarms }: { onAlarms: () => void }) {
             online={status === "authenticated" && d.address === current?.address}
             onOpen={() => open(d)}
             onAlarms={onAlarms}
+            onFaces={onFaces}
           />
         ))}
       </nav>

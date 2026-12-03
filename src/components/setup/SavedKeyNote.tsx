@@ -1,6 +1,5 @@
-import { forgetSavedKey } from "../../hooks/useSavedWatch";
+import { forgetSavedKey } from "../../hooks/watch/useSavedWatch";
 
-/** Avisa que há uma chave guardada e deixa apagá-la. */
 export function SavedKeyNote({ name }: { name: string }) {
   return (
     <p className="muted">

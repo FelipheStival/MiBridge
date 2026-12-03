@@ -8,7 +8,11 @@ pub mod daily;
 pub mod manual;
 pub mod packet;
 pub mod session;
+#[cfg(test)]
+pub mod testing;
 pub mod sleep;
+pub mod upload;
+pub mod workout;
 
 #[allow(clippy::all)]
 pub mod pb {

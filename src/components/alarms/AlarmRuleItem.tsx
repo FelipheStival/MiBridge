@@ -1,19 +1,18 @@
-import { metricLabel, metricUnit, OP_LABEL } from "../../helpers/alarm";
+import { alarmHelper, OP_LABEL } from "../../helpers/alarm/alarm.helper";
 import type { AlarmRule } from "../../types/alarm";
 import { Icon } from "../ui/Icon";
 import { IconTile } from "../ui/IconTile";
 import { METRIC_ICON } from "./metricIcon";
 
-/** Uma regra cadastrada, com os botões de editar e apagar. */
 export function AlarmRuleItem({ rule, onEdit, onRemove }: { rule: AlarmRule; onEdit: () => void; onRemove: () => void }) {
-  const unit = metricUnit(rule.metric);
+  const unit = alarmHelper.metricUnit(rule.metric);
 
   return (
     <li className="alarm-rule">
       <IconTile icon={METRIC_ICON[rule.metric]} size={18} />
       <div className="text">
         <strong>
-          {metricLabel(rule.metric)}
+          {alarmHelper.metricLabel(rule.metric)}
           {/* regras desativadas em versões anteriores; salvar a edição reativa */}
           {!rule.enabled && <small> · desativado, edite e salve para reativar</small>}
         </strong>
@@ -28,10 +27,10 @@ export function AlarmRuleItem({ rule, onEdit, onRemove }: { rule: AlarmRule; onE
           </span>
         </div>
       </div>
-      <button className="icon-btn" title="Alterar métrica, condição, limiar ou intervalo" onClick={onEdit} aria-label={`Editar alarme de ${metricLabel(rule.metric)}`}>
+      <button className="icon-btn" title="Alterar métrica, condição, limiar ou intervalo" onClick={onEdit} aria-label={`Editar alarme de ${alarmHelper.metricLabel(rule.metric)}`}>
         <Icon name="edit" size={14} /> Editar
       </button>
-      <button className="icon-btn danger" title="Apagar este alarme (pede confirmação)" aria-label={`Apagar alarme de ${metricLabel(rule.metric)}`} onClick={onRemove}>
+      <button className="icon-btn danger" title="Apagar este alarme (pede confirmação)" aria-label={`Apagar alarme de ${alarmHelper.metricLabel(rule.metric)}`} onClick={onRemove}>
         <Icon name="trash" size={14} />
       </button>
     </li>

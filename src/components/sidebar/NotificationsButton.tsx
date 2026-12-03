@@ -1,8 +1,7 @@
-import { useAlarmStore } from "../../stores/alarmStore";
+import { useAlarmStore } from "../../stores/alarm/alarmStore";
 import { CountBadge } from "../ui/CountBadge";
 import { Icon } from "../ui/Icon";
 
-/** Rodapé do menu lateral: abre os alarmes disparados. */
 export function NotificationsButton({ onClick }: { onClick: () => void }) {
   const unread = useAlarmStore((s) => s.unread);
 

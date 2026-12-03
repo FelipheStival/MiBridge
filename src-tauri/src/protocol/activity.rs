@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use super::collect::{Requested, Wanted};
-use super::manual;
+use super::{manual, sleep};
 
 /// The watch has been seen taking 50 s between the first file and the rest.
 pub const FILE_TIMEOUT: Duration = Duration::from_secs(75);
@@ -36,6 +36,10 @@ impl FileId {
     pub fn version(&self) -> u8 {
         self.0[5]
     }
+    /// The details of a night of sleep.
+    pub fn is_night(&self) -> bool {
+        (self.kind(), self.subtype(), self.detail()) == (0, 8, 0)
+    }
     pub fn file_name(&self) -> String {
         format!("{}_{}_{:02x}_{}_v{}.bin", self.timestamp(), self.kind(), self.subtype(), self.detail(), self.version())
     }
@@ -61,8 +65,11 @@ pub struct Fetcher {
     deadline: Option<Instant>,
     /// Files this Mac already has, asked for after the missing ones.
     saved: Vec<[u8; ID_LEN]>,
-    /// The newest night the watch listed.
-    newest_night: Option<[u8; ID_LEN]>,
+    /// Every night the watch listed.
+    nights: Vec<[u8; ID_LEN]>,
+    /// Nights the watch has not finished working out: they come back as partial summaries
+    /// without stages, so the search is not after them.
+    unfinished: Vec<[u8; ID_LEN]>,
     /// No SpO2 measurement on this Mac yet.
     need_spo2: bool,
     /// Set while searching: the data that may still be asked for.
@@ -73,6 +80,12 @@ pub struct Fetcher {
     attempts: u32,
     received: usize,
     failed: usize,
+}
+
+/// Whether a downloaded file may be confirmed to the watch (8/5), which then deletes it. A night
+/// the watch has not worked out is kept there, so that it can be asked for again once it has.
+pub fn safe_to_acknowledge(id: &FileId, file: &[u8]) -> bool {
+    !(id.is_night() && sleep::is_unfinished(file))
 }
 
 /// CRC-32 (IEEE), as appended to every file.
@@ -128,10 +141,21 @@ impl Fetcher {
         self.search = Some(wanted);
     }
 
+    /// Night files this Mac has but the watch had not finished: they do not count as the last
+    /// night. Call before the lists arrive.
+    pub fn set_unfinished(&mut self, unfinished: Vec<[u8; ID_LEN]>) {
+        self.unfinished = unfinished;
+    }
+
+    /// The night the search is after: the newest one the watch listed that it has finished.
+    fn target_night(&self) -> Option<[u8; ID_LEN]> {
+        self.nights.iter().filter(|id| !self.unfinished.contains(id)).max_by_key(|id| FileId(**id).timestamp()).copied()
+    }
+
     /// The last night and an SpO2 measurement that the watch has and this Mac does not.
     /// Meaningful once the lists have arrived.
     pub fn missing(&self) -> Wanted {
-        let night = self.newest_night.is_some_and(|id| !self.saved.contains(&id));
+        let night = self.target_night().is_some_and(|id| !self.saved.contains(&id));
         // only the content tells whether a file of spot readings has SpO2
         let spot = self.current.iter().chain(&self.queue).any(|id| Self::is_spot(id) && !self.saved.contains(&id.0));
         Wanted { night, spo2: self.need_spo2 && spot }
@@ -139,7 +163,7 @@ impl Fetcher {
 
     /// What a request for this file is trying to get.
     pub fn purpose(&self, id: FileId) -> Requested {
-        if self.newest_night == Some(id.0) {
+        if self.target_night() == Some(id.0) {
             Requested::Night
         } else if self.need_spo2 && Self::is_spot(&id) {
             Requested::Spot
@@ -171,6 +195,9 @@ impl Fetcher {
             let invalid = id.timestamp() == 0 && id.version() == 0;
             if !invalid && id.timestamp() >= self.oldest && self.current != Some(id) && !self.queue.contains(&id) {
                 self.queue.push_back(id);
+                if id.is_night() && !self.nights.contains(&id.0) {
+                    self.nights.push(id.0);
+                }
             }
         }
         // missing files before saved ones. In each part: the newest daily summary, the last
@@ -180,12 +207,8 @@ impl Fetcher {
             let same = |id: &&FileId| (id.kind(), id.subtype(), id.detail()) == (0, subtype, detail);
             self.queue.iter().filter(same).map(FileId::timestamp).max()
         };
-        let (today, night, spot) = (newest(0, 1), newest(8, 0), newest(6, 0));
-        if let Some(id) = self.queue.iter().filter(|id| (id.kind(), id.subtype(), id.detail()) == (0, 8, 0)).max_by_key(|id| id.timestamp()) {
-            if self.newest_night.is_none_or(|known| FileId(known).timestamp() < id.timestamp()) {
-                self.newest_night = Some(id.0);
-            }
-        }
+        let (today, spot) = (newest(0, 1), newest(6, 0));
+        let target = self.target_night();
         let saved = &self.saved;
         let search = self.search;
         let spo2 = search.is_some_and(|wanted| wanted.spo2) && self.need_spo2;
@@ -193,7 +216,7 @@ impl Fetcher {
             let time = Some(id.timestamp());
             let group = match (id.kind(), id.subtype(), id.detail()) {
                 (0, 0, 1) if time == today => 0,
-                (0, 8, 0) if time == night && search.is_none_or(|wanted| wanted.night) => 1,
+                (0, 8, 0) if Some(id.0) == target && search.is_none_or(|wanted| wanted.night) => 1,
                 (0, 6, 0) if time == spot || spo2 => 2,
                 (0, 6 | 8, 0) => 3,
                 (0, 0, 1) => 4,
@@ -242,7 +265,15 @@ impl Fetcher {
         }
         let mut id = FileId([0; ID_LEN]);
         id.0.copy_from_slice(&file[..ID_LEN]);
-        self.saved.push(id.0);
+        // a night the watch has not finished stays out of `saved`, so it is asked for again
+        if id.is_night() && sleep::is_unfinished(&file) {
+            if !self.unfinished.contains(&id.0) {
+                self.unfinished.push(id.0);
+            }
+        } else {
+            self.unfinished.retain(|other| *other != id.0);
+            self.saved.push(id.0);
+        }
         if (id.kind(), id.subtype(), id.detail()) == (0, 6, 0) && !manual::spo2(&file).is_empty() {
             self.need_spo2 = false;
         }
@@ -379,6 +410,96 @@ mod tests {
         fetcher.add_ids(&[summary, sleep, manual].concat());
         let order: Vec<_> = fetcher.queue.iter().map(|f| f.0).collect();
         assert_eq!(order, [manual, summary, sleep]);
+    }
+
+    /// A night of version 2, the one the Redmi Watch lists: sleep, details.
+    fn night_v2(time: u8) -> [u8; 7] {
+        [time, 0x40, 0x0c, 0x6b, 0xf4, 2, 0b0_01000_00]
+    }
+
+    /// The body of a night the watch has worked out: one summary packet with stages.
+    fn finished_night_body() -> Vec<u8> {
+        let mut data = vec![0x12];
+        data.extend([364u16, 39, 224, 61, 79].iter().flat_map(|v| v.to_be_bytes()));
+        data.extend([0x16, 0]);
+        let mut packet = vec![0xfb, 0xfa, 0xfc, 0xff, 17];
+        packet.extend(1_796_014_740u64.to_le_bytes());
+        packet.extend([0, 16]);
+        packet.extend((data.len() as u16).to_be_bytes());
+        packet.extend(data);
+        packet
+    }
+
+    /// The newest night may come back unfinished: the search is after the one before it, and
+    /// the unfinished one is asked for again, after what is wanted.
+    #[test]
+    fn an_unfinished_night_is_not_the_one_the_search_is_after() {
+        let (newest, previous) = (night_v2(9), night_v2(4));
+        let summary = [1, 0x40, 0x0c, 0x6b, 0xf4, 5, 1];
+        let listed = |saved: &[[u8; 7]], unfinished: &[[u8; 7]]| {
+            let mut fetcher = Fetcher::default();
+            fetcher.set_saved(saved.to_vec());
+            fetcher.set_unfinished(unfinished.to_vec());
+            fetcher.add_ids(&[newest, previous, summary].concat());
+            fetcher
+        };
+        let fetcher = listed(&[], &[newest]);
+        assert_eq!(fetcher.missing().night, true);
+        assert_eq!(order_of(&fetcher), [summary, previous, newest]);
+        assert_eq!(fetcher.purpose(FileId(previous)), Requested::Night);
+        assert_eq!(fetcher.purpose(FileId(newest)), Requested::Other);
+        // the previous night is here: nothing left to wait for
+        assert_eq!(listed(&[previous], &[newest]).missing().night, false);
+        // without a note about it, the newest is the target as before
+        assert_eq!(listed(&[], &[]).purpose(FileId(newest)), Requested::Night);
+    }
+
+    fn order_of(fetcher: &Fetcher) -> Vec<[u8; 7]> {
+        fetcher.queue.iter().map(|f| f.0).collect()
+    }
+
+    #[test]
+    fn receiving_an_unfinished_night_leaves_it_unsaved_and_moves_the_search_to_the_previous_one() {
+        let now = Instant::now();
+        let (newest, previous) = (night_v2(9), night_v2(4));
+        let mut fetcher = Fetcher::default();
+        fetcher.add_ids(&[newest, previous].concat());
+        fetcher.start(now);
+        assert_eq!(fetcher.purpose(FileId(newest)), Requested::Night);
+        // no packets at all: the watch has not worked the night out
+        let steps = fetcher.chunk(&parts(&file(newest, &[1, 2, 3]), 100)[0], now);
+        assert!(matches!(&steps[..], [Step::File(..), Step::Request(id)] if *id == FileId(previous)));
+        assert_eq!(fetcher.missing().night, true);
+        assert_eq!(fetcher.purpose(FileId(previous)), Requested::Night);
+        // the finished night is what satisfies the search
+        fetcher.chunk(&parts(&file(previous, &finished_night_body()), 1000)[0], now);
+        assert_eq!(fetcher.missing().night, false);
+    }
+
+    #[test]
+    fn a_night_that_was_unfinished_and_is_now_finished_becomes_saved() {
+        let now = Instant::now();
+        let newest = night_v2(9);
+        let mut fetcher = Fetcher::default();
+        fetcher.set_unfinished(vec![newest]);
+        fetcher.add_ids(&newest);
+        assert_eq!(fetcher.missing().night, false, "the only night is unfinished: nothing to be after");
+        fetcher.start(now);
+        fetcher.chunk(&parts(&file(newest, &finished_night_body()), 1000)[0], now);
+        assert_eq!(fetcher.missing().night, false);
+        assert_eq!(fetcher.purpose(FileId(newest)), Requested::Night);
+    }
+
+    #[test]
+    fn a_night_the_watch_has_not_finished_is_not_confirmed_to_it() {
+        let night = night_v2(9);
+        let unfinished = file(night, &[1, 2, 3]);
+        let finished = file(night, &finished_night_body());
+        assert!(!safe_to_acknowledge(&FileId(night), &unfinished));
+        assert!(safe_to_acknowledge(&FileId(night), &finished));
+        // everything else is confirmed as before, even a summary that is not final
+        assert!(safe_to_acknowledge(&FileId(SUMMARY), &file(SUMMARY, &[1])));
+        assert!(safe_to_acknowledge(&FileId(WORKOUT), &file(WORKOUT, &[9])));
     }
 
     #[test]

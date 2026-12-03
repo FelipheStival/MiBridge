@@ -1,9 +1,9 @@
 import { useEffect } from "react";
-import { useSelectedWatch } from "../../hooks/useSelectedWatch";
-import { watchActions } from "../../hooks/useWatch";
+import { useSelectedWatch } from "../../hooks/watch/useSelectedWatch";
+import { watchActions } from "../../hooks/watch/useWatch";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useUiStore } from "../../stores/uiStore";
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { DevicePicker } from "./DevicePicker";
 
 export function ConnectStep() {

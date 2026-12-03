@@ -1,10 +1,9 @@
-import { clock } from "../../helpers/format";
-import { hypnogram, STAGES } from "../../helpers/metrics";
+import { formatHelper } from "../../helpers/format/format.helper";
+import { metricsHelper, STAGES } from "../../helpers/metrics/metrics.helper";
 import type { Night } from "../../types/watch";
 
-/** As fases ao longo da noite. */
 export function Hypnogram({ night }: { night: Night }) {
-  const blocks = hypnogram(night.stages);
+  const blocks = metricsHelper.hypnogram(night.stages);
   if (blocks.length === 0) return <p className="muted">O relógio não enviou os horários das fases desta noite.</p>;
 
   return (
@@ -20,8 +19,8 @@ export function Hypnogram({ night }: { night: Night }) {
         ))}
       </div>
       <figcaption>
-        <small>{clock(night.start)}</small>
-        <small>{clock(night.end)}</small>
+        <small>{formatHelper.clock(night.start)}</small>
+        <small>{formatHelper.clock(night.end)}</small>
       </figcaption>
     </figure>
   );

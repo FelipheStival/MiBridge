@@ -1,6 +1,9 @@
 import type { ReactNode } from "react";
+import { metricsHelper } from "../../helpers/metrics/metrics.helper";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import type { IconName } from "../ui/Icon";
 import { IconTile } from "../ui/IconTile";
+import { StatusDot } from "../ui/StatusDot";
 
 type Props = {
   icon: IconName;
@@ -15,6 +18,10 @@ type Props = {
 };
 
 export function MetricCard({ icon, title, subtitle, tag, value, unit, aside, children, onOpen }: Props) {
+  const connected = useWatchStore((s) => s.status !== "disconnected");
+  // a card with nothing to show says so, and blinks while the watch may still send it
+  const empty = value == null;
+
   return (
     <article
       className="metric"
@@ -34,6 +41,12 @@ export function MetricCard({ icon, title, subtitle, tag, value, unit, aside, chi
           <h3>{title}</h3>
           <small>{subtitle}</small>
         </div>
+        {empty && (
+          <span className="tag label waiting">
+            {connected && <StatusDot on={false} busy />}
+            {metricsHelper.emptyBadge(connected)}
+          </span>
+        )}
         {tag && <span className="tag label">{tag}</span>}
       </header>
       <p className="figure">

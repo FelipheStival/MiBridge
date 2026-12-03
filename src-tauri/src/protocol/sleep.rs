@@ -17,6 +17,32 @@ pub struct Night {
     pub stages: Vec<(u8, u16)>,
 }
 
+/// A night the watch has written down but not worked out yet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pending {
+    /// Bed time and wake time, Unix seconds, from the header of the file.
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Whether this is a night file that only has partial summaries and no stages: the watch
+/// sends it before it has worked the night out. Other versions are not judged.
+pub fn is_unfinished(file: &[u8]) -> bool {
+    file.get(5) == Some(&2) && file.len() >= 12 && parse(file).is_empty()
+}
+
+/// When the night was, for a file that `is_unfinished`, taken from the file header (bed time
+/// and wake time, after the id, the padding, the validity byte and the awake flag).
+pub fn pending(file: &[u8]) -> Option<Pending> {
+    if !is_unfinished(file) || file.len() < 22 {
+        return None;
+    }
+    let time = |at: usize| u32::from_le_bytes([file[at], file[at + 1], file[at + 2], file[at + 3]]);
+    let (start, end) = (time(10), time(14));
+    // from half an hour to a day: anything else is not a night
+    (end > start && (30 * 60..=24 * 3600).contains(&(end - start))).then_some(Pending { start, end })
+}
+
 /// The nights in a file, each one once.
 pub fn parse(file: &[u8]) -> Vec<Night> {
     // magic, header length, time (u64 LE), parity, kind, data length (u16 BE), data
@@ -135,6 +161,38 @@ mod tests {
         // another night's packet is ignored, and the longest list of this one wins
         let data = file(2, &[stages(START, &whole), summary([364, 39, 224, 61, 79]), stages(START, &partial), stages(START + 1, &[(2, 999)])]);
         assert_eq!(parse(&data)[0].stages, whole);
+    }
+
+    /// Like `file`, with the bed and wake time in the header.
+    fn night_file(version: u8, bed: u32, wake: u32, packets: &[Vec<u8>]) -> Vec<u8> {
+        let mut data = vec![0x00, 0x40, 0x0c, 0x6b, 0xf4, version, 0x20, 0, 0xff, 1];
+        data.extend(bed.to_le_bytes());
+        data.extend(wake.to_le_bytes());
+        data.extend(packets.concat());
+        data.extend([0; 4]);
+        data
+    }
+
+    #[test]
+    fn a_night_with_only_partial_summaries_is_unfinished_and_tells_when_it_was() {
+        let partial = night_file(2, START, START + 299 * 60, &[summary([75, 0, 0, 0, 0])]);
+        assert!(parse(&partial).is_empty());
+        assert!(is_unfinished(&partial));
+        assert_eq!(pending(&partial), Some(Pending { start: START, end: START + 299 * 60 }));
+    }
+
+    #[test]
+    fn a_finished_night_other_versions_and_odd_headers_are_not_pending() {
+        let done = night_file(2, START, START + 400 * 60, &[summary([364, 39, 224, 61, 79])]);
+        assert!(!is_unfinished(&done));
+        assert_eq!(pending(&done), None);
+        // other versions are not judged
+        assert!(!is_unfinished(&night_file(5, START, START + 300 * 60, &[summary([75, 0, 0, 0, 0])])));
+        // wake before bed, a few minutes, or more than a day: not a night
+        for (bed, wake) in [(START, START - 60), (START, START + 600), (START, START + 25 * 3600)] {
+            assert_eq!(pending(&night_file(2, bed, wake, &[summary([75, 0, 0, 0, 0])])), None);
+        }
+        assert!(!is_unfinished(&[]));
     }
 
     #[test]

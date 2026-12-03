@@ -4,13 +4,11 @@ type Props = {
   watches: Device[];
   chosen: Device | undefined;
   scanning: boolean;
-  /** Há uma conexão em andamento: não dá para procurar. */
   busy: boolean;
   onSelect: (address: string) => void;
   onScan: () => void;
 };
 
-/** A lista de relógios encontrados e o botão de procurar. */
 export function DevicePicker({ watches, chosen, scanning, busy, onSelect, onScan }: Props) {
   return (
     <div className="row">

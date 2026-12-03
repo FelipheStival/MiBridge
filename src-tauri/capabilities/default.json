@@ -1,5 +1,36 @@
 {
   "identifier": "default",
-  "windows": ["main", "popover"],
-  "permissions": ["core:default"]
+  "windows": [
+    "main",
+    "popover"
+  ],
+  "permissions": [
+    "core:default",
+    "bluetooth:default",
+    "notification:default",
+    {
+      "identifier": "fs:allow-read-text-file",
+      "allow": [
+        {
+          "path": "$APPDATA/alarmes.json"
+        }
+      ]
+    },
+    {
+      "identifier": "fs:allow-write-text-file",
+      "allow": [
+        {
+          "path": "$APPDATA/alarmes.json"
+        }
+      ]
+    },
+    {
+      "identifier": "fs:allow-mkdir",
+      "allow": [
+        {
+          "path": "$APPDATA"
+        }
+      ]
+    }
+  ]
 }

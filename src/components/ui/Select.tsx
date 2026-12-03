@@ -6,7 +6,6 @@ type Option<T extends string> = { value: T; label: string };
 const GAP = 4;
 const EDGE = 8;
 
-/** Select customizado no estilo do app (substitui o <select> nativo). */
 export function Select<T extends string>({
   value,
   options,

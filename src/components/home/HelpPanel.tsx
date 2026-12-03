@@ -1,4 +1,3 @@
-/** Dicas para a conexão dar certo. */
 export function HelpPanel() {
   return (
     <ul className="panel help">

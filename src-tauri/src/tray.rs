@@ -8,7 +8,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::summary::Summary;
-use crate::UiEvent;
+use crate::worker::UiEvent;
 
 pub struct Tray {
     summary: Mutex<Summary>,
@@ -62,7 +62,7 @@ pub fn create(app: &AppHandle, name: Option<&str>) -> tauri::Result<()> {
             }
         })
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "action" => crate::toggle_connection(app),
+            "action" => crate::bluetooth::toggle_connection(app),
             "quit" => crate::quit(app),
             // the information lines open the window too
             _ => crate::show_window(app),
@@ -103,6 +103,19 @@ impl Tray {
             let _ = self.icon.set_icon_templated(Some(tauri::include_image!("icons/tray.png")));
             let _ = self.icon.set_tooltip(Some("MiBridge"));
         }
+    }
+
+    /// What the interface read from its database, to show before any connection.
+    pub fn history(&self, day: Option<(u32, u32)>, night: Option<(u32, u32)>) {
+        self.change(|summary| {
+            if let Some((time, steps)) = day {
+                summary.set_day(time, steps);
+            }
+            if let Some((start, minutes)) = night {
+                summary.set_night(start, minutes);
+            }
+            false
+        });
     }
 
     /// Mirrors an event of the watch, and warns about a low battery.

@@ -1,4 +1,3 @@
-/** A chave do relógio digitada à mão. */
 export function KeyField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   return (
     <>

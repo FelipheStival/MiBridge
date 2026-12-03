@@ -1,6 +1,6 @@
-import { displayName } from "../../helpers/models";
+import { modelsHelper } from "../../helpers/models/models.helper";
 import { useConnectionStore } from "../../stores/connectionStore";
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { Icon } from "../ui/Icon";
 import { StatusDot } from "../ui/StatusDot";
 
@@ -14,7 +14,7 @@ export function PopoverHeader() {
     <header>
       <Icon name="watch" size={22} />
       <div>
-        <h1>{saved ? displayName(saved.name) : "Nenhum relógio"}</h1>
+        <h1>{saved ? modelsHelper.displayName(saved.name) : "Nenhum relógio"}</h1>
         <small>
           <StatusDot on={connected} busy={!idle} />
           {connected ? "Conectado" : idle ? "Desconectado" : status === "collecting" ? "Buscando dados..." : "Conectando..."}

@@ -34,6 +34,9 @@ São os modelos que o [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetb
 por Bluetooth Clássico. Neste app, o testado em aparelho real é o **Redmi Watch 5 Lite**; nos
 outros, algum dado pode não aparecer, porque o formato dos arquivos de histórico varia.
 
+Os **mostradores customizados** funcionam só no Redmi Watch 5 Lite: nos outros modelos o botão fica
+desabilitado.
+
 ## Requisitos
 - macOS, Node.js e Xcode (ou Command Line Tools)
 - Rust: `brew install rustup && rustup default stable`
@@ -68,6 +71,74 @@ Início, assistente (modelo, conta Xiaomi, conexão) e painel do relógio, com o
 O relógio é um modelo ilustrativo feito em código com Three.js (`src/components/watch3d/`);
 gira sozinho e pode ser arrastado com o mouse.
 
+## Como funciona
+
+| Parte | Responsabilidade |
+|---|---|
+| **React** (interface) | Orquestra tudo e é a **dona dos dados**: grava, lê, decide quando confirmar ao relógio e avalia os alarmes |
+| **Módulo Bluetooth** (Rust) | Conexão, autenticação e protocolo. Entrega o que chega e executa o que a interface pede |
+| **Resto do Rust** | Executa o SQL, monta o arquivo do mostrador e cuida da barra de menus |
+
+### O Bluetooth é um módulo
+
+O Bluetooth é um plugin do Tauri chamado `bluetooth` (`src-tauri/src/bluetooth.rs`), que fica
+dentro do próprio projeto. Por baixo, o Rust usa uma ponte em Objective-C para o IOBluetooth. Do
+lado do JavaScript, ele é usado como um serviço comum:
+
+```ts
+await watchService.connectWatch(endereco, nome, chave);       // comando: plugin:bluetooth|connect
+const parar = await watchService.onActivityFile((arquivo) => { /* chegou um arquivo */ });
+await watchService.confirmFile(arquivo.fileId);               // o relógio pode apagá-lo
+```
+
+Ele não lê o banco e não grava os dados do relógio em disco. Para não pedir de novo o que já
+existe, a interface conta ao módulo o que tem (`rememberHistory`), e ele guarda isso só na memória.
+
+### Do relógio ao banco
+
+```
+relógio ──► módulo Bluetooth ──► interface ──► banco (uma transação)
+                                                   │
+                      gravou? ── sim ──► confirma ao relógio, que apaga o arquivo
+                              └─ não ──► nada é confirmado: o arquivo continua no relógio
+```
+
+A ordem é sempre **gravar e só depois confirmar** (`saveHelper.saveThenConfirm`), porque o relógio
+apaga o que foi confirmado. Um arquivo por vez passa por uma fila (`database/queue.ts`).
+
+### A transação
+
+O arquivo original e tudo o que foi lido dele são gravados com `db.batch([...])`: ou entra tudo,
+ou nada. O Drizzle monta o SQL na interface, e o Rust o executa numa única conexão
+(`db_batch`).
+
+A transação vale **só para o banco**. A confirmação ao relógio vem depois, fora dela, e não tem
+como ser desfeita. O que protege os dados é a ordem:
+
+| Se falhar | O que acontece |
+|---|---|
+| a gravação | o banco desfaz tudo, nada é confirmado e o arquivo continua no relógio |
+| a confirmação (ou o app fechar entre as duas) | o arquivo já está gravado; o relógio o envia de novo, e regravar não duplica |
+
+Como segunda proteção, o Rust só aceita confirmar um arquivo que ele mesmo entregou naquela
+conexão e que o relógio já terminou de escrever.
+
+### Banco de dados
+
+SQLite em `~/Library/Application Support/local.relogiomac/mibridge.db`, modelado em TypeScript com
+Drizzle (`src/database/drizzle/schemas/`). Guarda o relógio cadastrado, os arquivos originais,
+resumos diários, noites de sono, treinos, SpO2 e os mostradores desenhados. A chave do relógio
+**não** vai para o banco: fica no Keychain. As migrações são aplicadas ao abrir o app. Alarmes e
+notificações ainda ficam em `alarmes.json`.
+
+Mostradores seguem o mesmo desenho: o editor monta o pedido, o Rust gera o arquivo, a interface o
+guarda no banco e, para enviar, lê do banco e manda ao módulo.
+
+### O app precisa estar aberto
+
+Fechar a janela só a esconde: a interface continua rodando e recebendo. Se ela não estiver
+rodando, nada é gravado nem confirmado, e os arquivos continuam no relógio.
+
 ## Barra de menus
 Clicar no ícone abre um painel com bateria, batimentos, passos, sono, calorias e horas em pé; o
 clique com o botão direito abre o menu, com a opção de sair. Fechar a janela **não** encerra o app. Com a
@@ -83,7 +154,7 @@ bateria em 20% ou menos aparece uma notificação.
 
 A chave só é salva (no Keychain) depois que o relógio a aceita. Para tirar um relógio do app, use
 **Remover** no painel dele: a chave, o histórico baixado, os registros de sessão e as notificações são apagados
-deste Mac, sem volta; os alarmes cadastrados e o pareamento no macOS ficam.
+deste Mac, sem volta; os alarmes cadastrados, os mostradores desenhados e o pareamento no macOS ficam.
 
 ## Obtendo a chave
 No app, clique em **Pegar a chave pela conta Xiaomi** e entre na página da Xiaomi que abrir.
@@ -107,25 +178,34 @@ Eles contêm dados do relógio (número de série, medições); revise antes de 
   [window-vibrancy](https://github.com/tauri-apps/tauri-plugin-vibrancy) (API privada do macOS,
   fora das regras da Mac App Store)
 - Interface em `src/`: `components/`, `hooks/` (orquestração), `services/` (chamadas ao Rust),
-  `stores/` (estado, com Zustand), `types/` e `helpers/`
-- `npm test` — testes do estado da interface
+  `database/` (Drizzle e repositórios), `helpers/` (lógica pura), `stores/` (estado, com Zustand)
+  e `types/`
+- Serviços, repositórios e helpers são classes, uma por arquivo, usadas pela instância; arquivo
+  com teste mora numa pasta da área, ao lado dele
+- Ícones do [Lucide](https://lucide.dev), sempre por `<Icon name="…" />`
+- Os detalhes e as limitações conhecidas estão em [ARCHITECTURE.md](ARCHITECTURE.md)
+- `npm test` — testes da interface e do banco
+- `npm run db:generate` — migração nova, depois de mudar um schema
 - `cd src-tauri && cargo test --lib` — protocolo e autenticação, com um relógio simulado (rode
   `npm run build` antes)
 - `npm run tauri dev` — recarga automática
 
 ## Histórico
-Ao conectar, o app baixa os arquivos de atividade do relógio (sem confirmar o recebimento a ele)
-e os guarda em `~/Library/Application Support/local.relogiomac/atividade/`. São dados de saúde.
-Hoje ele lê o resumo diário (versão 5), o sono (versão 2) e as medições de SpO2 feitas no
-relógio (versão 1); clique em um cartão do painel para ver os detalhes. Detalhe por horário, as
-demais medições manuais, treinos e reconexão após uma queda ainda não existem.
+Ao conectar, o app baixa os arquivos de atividade do relógio e confirma o recebimento de cada um
+(como o Gadgetbridge); o relógio então os apaga, e o Mi Fitness não os recebe. Eles ficam no banco `~/Library/Application Support/local.relogiomac/mibridge.db`. São dados de saúde.
+Hoje ele lê o resumo diário (versão 5), o sono (versão 2), as medições de SpO2 feitas no
+relógio (versão 1) e o treino livre (batimentos, duração, calorias e o esporte gravado); clique em um cartão do painel para ver os detalhes. Detalhe por horário, as
+demais medições manuais, outros esportes além do treino livre e reconexão após uma queda
+ainda não existem.
 
 Como o relógio costuma entregar um arquivo por conexão, quando falta o sono ou o SpO2 o app
-tenta de novo a cada 30 segundos, com os batimentos ao vivo pausados, no máximo 3 vezes para
-cada um.
+espera até 3 minutos na mesma conexão e, se nada chegar, desconecta e tenta de novo depois de
+30 segundos, no máximo 3 vezes para cada um. Os batimentos ao vivo ficam ligados durante a busca.
 
-Só os últimos 7 dias são baixados. Ao clicar em **Desconectar**, os logs de sessão e o que for
-mais antigo que isso são apagados deste Mac.
+Só os arquivos dos últimos 7 dias são baixados; os mais antigos ficam no relógio. O que já foi
+baixado **fica no banco** e se acumula: o relógio não tem mais esses dados. **Desconectar** apaga só
+os logs de sessão. Para apagar o histórico, use **Remover** no painel do relógio. Ainda não há como
+exportar nem fazer backup pelo app.
 
 ## Agradecimentos
 Um muito obrigado ao projeto [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge).

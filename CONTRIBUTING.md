@@ -12,6 +12,9 @@ npm install
 npm run tauri dev
 ```
 
+Mudou um schema do banco (`src/database/drizzle/schemas/`)? Gere a migração com
+`npm run db:generate`; migração já aplicada não se edita.
+
 A tela pode ser desenvolvida sem relógio. Para o Bluetooth, gere e abra o `.app`.
 
 ## Build

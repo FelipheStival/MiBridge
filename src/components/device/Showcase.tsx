@@ -1,4 +1,4 @@
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { Watch3D } from "../watch3d/Watch3D";
 import { BatteryBadge } from "./BatteryBadge";
 import { ConnectionBadge } from "./ConnectionBadge";

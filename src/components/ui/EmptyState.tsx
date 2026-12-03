@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 
-/** O que aparece no lugar de uma lista vazia. */
-export function EmptyState({ icon, title, children }: { icon: IconName; title: string; children: ReactNode }) {
+export function EmptyState({ icon, title, action, children }: { icon: IconName; title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <div className="empty-state">
       <span className="empty-state-icon">
@@ -10,6 +9,7 @@ export function EmptyState({ icon, title, children }: { icon: IconName; title: s
       </span>
       <strong>{title}</strong>
       <small>{children}</small>
+      {action}
     </div>
   );
 }

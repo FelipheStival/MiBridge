@@ -3,16 +3,7 @@ use std::ffi::CString;
 use std::sync::mpsc::Sender;
 use std::sync::OnceLock;
 
-#[derive(Debug)]
-pub enum BtEvent {
-    Open,
-    Data(Vec<u8>),
-    Closed,
-    Error(String),
-    Info(String),
-    Found { address: String, name: String },
-    ScanDone(String),
-}
+pub use crate::worker::BtEvent;
 
 static SINK: OnceLock<Sender<(u32, BtEvent)>> = OnceLock::new();
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { metricLabel, OP_LABEL } from "../../helpers/alarm";
-import { useAlarmStore } from "../../stores/alarmStore";
+import { alarmHelper, OP_LABEL } from "../../helpers/alarm/alarm.helper";
+import { useAlarmStore } from "../../stores/alarm/alarmStore";
 import type { AlarmRule } from "../../types/alarm";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { DetailDialog } from "../ui/DetailDialog";
@@ -53,7 +53,7 @@ export function AlarmDialog({ onClose }: { onClose: () => void }) {
             setRemoving(null);
           }}
         >
-          O alarme de {metricLabel(removing.metric)} ({OP_LABEL[removing.op]} de {removing.threshold}) será apagado. Essa ação não pode ser desfeita.
+          O alarme de {alarmHelper.metricLabel(removing.metric)} ({OP_LABEL[removing.op]} de {removing.threshold}) será apagado. Essa ação não pode ser desfeita.
         </ConfirmDialog>
       )}
     </>

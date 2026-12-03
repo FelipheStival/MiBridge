@@ -1,6 +1,6 @@
-import { since } from "../../helpers/metrics";
-import { useNow } from "../../hooks/useNow";
-import { useWatchStore } from "../../stores/watchStore";
+import { metricsHelper } from "../../helpers/metrics/metrics.helper";
+import { useNow } from "../../hooks/ui/useNow";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import { Icon } from "../ui/Icon";
 
 export function LastSyncBadge() {
@@ -12,7 +12,7 @@ export function LastSyncBadge() {
       <Icon name="clock" />
       <div>
         <p className="label">Última sincronização</p>
-        <p>{lastSync ? since(lastSync, now) : "Nesta sessão, nenhuma"}</p>
+        <p>{lastSync ? metricsHelper.since(lastSync, now) : "Nesta sessão, nenhuma"}</p>
       </div>
     </div>
   );

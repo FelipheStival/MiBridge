@@ -1,7 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { IconTile } from "./IconTile";
 
-/** Alerta de confirmação para ações sem volta. Esc, "Cancelar" e o fundo desistem. */
 export function ConfirmDialog({
   title,
   confirmLabel,

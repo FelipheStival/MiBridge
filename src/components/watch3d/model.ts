@@ -18,7 +18,6 @@ function roundedRect(width: number, height: number, radius: number) {
   return shape;
 }
 
-/** A flat rounded rectangle whose texture covers it exactly once. */
 function plate(width: number, height: number, radius: number) {
   const geometry = new THREE.ShapeGeometry(roundedRect(width, height, radius), 24);
   const position = geometry.attributes.position;
@@ -28,7 +27,6 @@ function plate(width: number, height: number, radius: number) {
   return geometry;
 }
 
-/** The strap: an oval band behind the body, from the top lug to the bottom one. */
 function strap(material: THREE.Material) {
   const center = -1.15;
   const radius = { z: 1.15, y: 1.9 };
@@ -66,7 +64,6 @@ function strap(material: THREE.Material) {
   return group;
 }
 
-/** A watch in the shape of the Redmi Watch 5 Lite, built from primitives. */
 export function createWatch(face: THREE.Texture) {
   const metal = new THREE.MeshStandardMaterial({ color: 0x5b5c61, metalness: 0.9, roughness: 0.32 });
   const rubber = new THREE.MeshStandardMaterial({ color: 0x222226, metalness: 0.05, roughness: 0.72 });

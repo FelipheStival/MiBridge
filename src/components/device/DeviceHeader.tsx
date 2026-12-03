@@ -1,7 +1,7 @@
-import { watchActions } from "../../hooks/useWatch";
+import { watchActions } from "../../hooks/watch/useWatch";
 import { useConnectionStore } from "../../stores/connectionStore";
 import { useUiStore } from "../../stores/uiStore";
-import { useWatchStore } from "../../stores/watchStore";
+import { useWatchStore } from "../../stores/watch/watchStore";
 import type { Status } from "../../types/watch";
 import { Icon } from "../ui/Icon";
 import { StatusDot } from "../ui/StatusDot";
@@ -12,11 +12,10 @@ const STATUS_TEXT: Record<Status, string> = {
   connecting: "Conectando...",
   negotiating: "Negociando protocolo...",
   authenticating: "Autenticando...",
-  collecting: "Buscando sono e SpO2 · batimentos ao vivo pausados",
+  collecting: "Buscando sono e SpO2 em segundo plano",
   authenticated: "Sincronização ativa",
 };
 
-/** Nome e estado do relógio, com os botões de sincronizar e remover. */
 export function DeviceHeader() {
   const status = useWatchStore((s) => s.status);
   const model = useWatchStore((s) => s.info?.model);
@@ -48,7 +47,7 @@ export function DeviceHeader() {
       )}
       <button
         onClick={busy ? watchActions.disconnect : sync}
-        title={busy ? "Encerrar a conexão e apagar os logs e o histórico com mais de 7 dias" : "Conectar ao relógio e baixar os dados"}
+        title={busy ? "Encerrar a conexão e apagar os logs" : "Conectar ao relógio e baixar os dados"}
       >
         <Icon name="sync" size={15} />
         {busy ? "Desconectar" : "Sincronizar"}

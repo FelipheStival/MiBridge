@@ -1,9 +1,8 @@
-import { useNow } from "../../hooks/useNow";
-import { useAlarmStore } from "../../stores/alarmStore";
+import { useNow } from "../../hooks/ui/useNow";
+import { useAlarmStore } from "../../stores/alarm/alarmStore";
 import { NotificationCard } from "../alarms/NotificationCard";
 import { CountBadge } from "../ui/CountBadge";
 
-/** Os últimos alarmes disparados. */
 export function PopoverNotifications() {
   const now = useNow();
   const history = useAlarmStore((s) => s.history);

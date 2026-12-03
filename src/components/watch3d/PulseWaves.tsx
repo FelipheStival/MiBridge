@@ -1,7 +1,6 @@
 import { useEffect, useRef } from "react";
 import { createPulse } from "./pulse";
 
-/** A layer behind the page content; it stays out of the sidebar. */
 export function PulseWaves() {
   const container = useRef<HTMLDivElement>(null);
 
