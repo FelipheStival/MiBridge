@@ -40,6 +40,16 @@ Sono, batimentos, passos, SpO2, treinos e mostradores customizados por Bluetooth
 > ⚠️ O app confirma ao relógio cada arquivo de atividade depois de salvá-lo, e **o relógio o apaga:
 > o Mi Fitness deixa de recebê-lo.** Veja [Histórico](#histórico).
 
+## Editor de mostradores
+Monte um mostrador com imagem de fundo, hora e data ao vivo, textos e formas, desenhe por cima e envie ao
+relógio. Só no Redmi Watch 5 Lite.
+
+| Compositor | Desenho livre |
+|---|---|
+| ![Compositor de mostrador com fundo, hora e dia da semana](docs/images/editor.png) | ![Desenho à mão livre sobre o mostrador](docs/images/editor-desenho.png) |
+
+![Lista dos mostradores desenhados no app](docs/images/mostradores.png)
+
 ## Instalar
 1. Baixe o `.dmg` em [Releases](https://github.com/FelipheStival/MiBridge/releases/latest).
    Ele é para Macs com Apple Silicon; foi testado só no macOS 27.

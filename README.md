@@ -37,6 +37,16 @@ Sleep, heart rate, steps, SpO2, workouts and custom watch faces over Bluetooth.<
 |---|---|
 | ![List of alert rules](docs/images/alarmes.png) | <img src="docs/images/popover.png" alt="Menu bar panel with readings and notifications" width="280"> |
 
+## Watch face editor
+Build a face with a background image, live time and date, text and shapes, draw on it by hand and send it to
+the watch. Redmi Watch 5 Lite only.
+
+| Composer | Free drawing |
+|---|---|
+| ![Watch face composer with background, time and weekday](docs/images/editor.png) | ![Drawing by hand on the watch face](docs/images/editor-desenho.png) |
+
+![List of watch faces designed in the app](docs/images/mostradores.png)
+
 ## Supported devices
 
 | Device | Status |
