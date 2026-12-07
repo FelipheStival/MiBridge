@@ -58,10 +58,10 @@ Batimentos ao vivo e bateria vão direto do evento `relogio` para a tela e não 
 
 | Caminho | Conteúdo |
 |---|---|
-| `src/components/` | Componentes por área: `home`, `setup`, `sidebar`, `device` (mostradores em `device/faces/`), `details`, `alarms`, `popover`, `watchface` (editor), `watch3d` |
+| `src/components/` | Componentes por área: `transfer`, `home`, `setup`, `sidebar`, `device` (mostradores em `device/faces/`), `details`, `alarms`, `popover`, `watchface` (editor), `watch3d` |
 | `src/components/ui/`, `src/components/charts/` | Peças genéricas (diálogos, seletor, ícones, estado vazio) e gráficos |
-| `src/hooks/` | Orquestração: liga serviços, repositórios, stores e navegação. Por área: `alarm`, `database`, `face`, `ui`, `watch`, `xiaomi` |
-| `src/services/` | Único ponto que fala com o Rust. Uma classe por área (`<área>/<área>.service.ts`): `alarm`, `database`, `export`, `faces`, `history`, `watch`, `xiaomi` |
+| `src/hooks/` | Orquestração: liga serviços, repositórios, stores e navegação. Por área: `alarm`, `transfer`, `database`, `face`, `ui`, `watch`, `xiaomi` |
+| `src/services/` | Único ponto que fala com o Rust. Uma classe por área (`<área>/<área>.service.ts`): `alarm`, `database`, `export`, `faces`, `files`, `history`, `watch`, `xiaomi` |
 | `src/database/` | `drizzle/` (conexão, schemas, migrações), `repositories/<área>/` (classes, reunidas em `repositories`), `queue.ts` (uma gravação por vez) e `testing/` (SQLite de verdade para os testes) |
 | `src/stores/` | Estado (Zustand): `alarm/`, `watch/`, e `connectionStore`, `uiStore`, `xiaomiStore` |
 | `src/helpers/` | Lógica pura, sem React nem Tauri. Uma classe por arquivo, em pastas por área (`<área>/<nome>.helper.ts`), ao lado do teste |
@@ -147,6 +147,21 @@ e ao banco. Só a janela principal usa `useDatabase` (grava o que chega e confir
 | `xiaomiStore` | Andamento do login |
 
 Não há roteador: `uiStore.screen` escolhe entre início, assistente e painel.
+
+## Backup e exportação
+
+Tudo na interface (`hooks/transfer/useDataTransfer.ts`), pela `databaseQueue`:
+
+- **Backup:** `BackupRepository.read` monta um JSON (`types/backup.ts`, versão 1, binários em
+  base64) e os alarmes entram junto. **Tabela ou coluna nova precisa entrar aqui**, senão fica fora
+  do backup. A coluna `watch_faces.design`, hoje sem uso, não vai.
+- **Restauração:** `backupHelper.parse` confere o arquivo inteiro antes de qualquer gravação;
+  `BackupRepository.restore` junta pelas mesmas regras de um arquivo do relógio
+  (`ActivityRepository.mergeData`). Não é uma transação única: se parar no meio, restaurar de novo
+  completa. Depois, a interface avisa as janelas e o módulo (`remember`).
+- **CSV:** `helpers/export/csv.helper.ts`, a partir da mesma leitura do backup.
+
+Os arquivos vão para Downloads com nome `MiBridge-…`, o único padrão que a permissão libera.
 
 ## Alarmes
 
@@ -240,8 +255,9 @@ histórico de notificações. As regras de alarme e os mostradores desenhados fi
   (`watchStore.ts`, para a tela, e `activity.repository.ts`, para o banco) e precisam concordar.
 - Falta confirmar em uso que a webview continua rodando com a janela escondida por horas, e quando
   o app abre em segundo plano.
-- Um envio de mostrador falhou uma vez com `Falha ao enviar dados (0xe00002e7)`; causa
-  desconhecida.
+- Com a memória do relógio cheia, o envio de um mostrador falha na escrita
+  (`Falha ao enviar dados (0xe00002e7)`) e a conexão cai. Durante um envio, o app troca essa
+  mensagem por uma que sugere apagar um mostrador; o código continua no log.
 - Alarmes e notificações continuam em `alarmes.json`, fora do banco.
 - Fora do modo de busca não há reconexão automática: reconectar logo após fechar a conexão já deixou o canal sem
   conseguir enviar, e a escrita seguinte travou o app inteiro (`writeAsync` na thread

@@ -79,6 +79,10 @@ reformate código que não mudou.
   com `@starting-style`. Trocou de aba ou de tela: o conteúdo novo leva `key` próprio para a
   animação rodar de novo. Nunca troque conteúdo "de repente". A regra de
   `prefers-reduced-motion` em `styles.css` já desliga tudo; se esperar `animationend`, trate esse caso.
+- **Um painel ou diálogo com abas não muda de tamanho ao trocar de aba.** O modal crescendo e
+  encolhendo é feio. Dê à área das abas uma altura fixa (como `.data-pane` ou `dialog.detail.wide`),
+  com rolagem para o que não couber e as ações presas embaixo. Antes de entregar, confira a altura
+  em todas as abas e na janela mínima (1000×640).
 - **Toda lista de cadastro que pode ficar vazia** (alarmes, notificações, mostradores etc.) mostra o
   `components/ui/EmptyState.tsx` no lugar dela, nunca um parágrafo solto: ícone, título curto
   ("Nenhum … ainda"), uma frase dizendo como preencher e, quando houver, o botão de criar em `action`.

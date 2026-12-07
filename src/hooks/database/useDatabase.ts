@@ -12,7 +12,7 @@ import type { ActivityFile } from "../../types/export";
 
 const report = (message: string) => useWatchStore.getState().fail(message);
 
-async function tellModule() {
+export async function tellModule() {
   const watch = await watchService.getSavedWatch();
   if (watch) await watchService.rememberHistory(await repositories.history.loadKnown(watch.address));
 }

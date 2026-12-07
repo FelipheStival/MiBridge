@@ -5,8 +5,10 @@ import { useToast } from "../../hooks/ui/useToast";
 import { useUiStore } from "../../stores/uiStore";
 import { AlarmDialog } from "../alarms/AlarmDialog";
 import { NotificationsDialog } from "../alarms/NotificationsDialog";
+import { DataDialog } from "../transfer/DataDialog";
 import { WatchfaceDialog } from "../device/faces/WatchfaceDialog";
 import { FaceStudio } from "../watchface/FaceStudio";
+import { DataButton } from "./DataButton";
 import { DeviceList } from "./DeviceList";
 import { NotificationsButton } from "./NotificationsButton";
 
@@ -14,6 +16,7 @@ export function Sidebar() {
   const go = useUiStore((s) => s.go);
   const [alarms, setAlarms] = useState(false);
   const [notes, setNotes] = useState(false);
+  const [data, setData] = useState(false);
   const [faces, dispatchFaces] = useReducer((state: FaceFlow, action: FaceFlowAction) => faceFlowHelper.faceFlow(state, action), closedFaceFlow);
   // o aviso aparece dentro do modal de mostradores: um modal cobre o que está fora dele
   const toast = useToast();
@@ -30,8 +33,10 @@ export function Sidebar() {
       <h2 className="label">Dispositivos</h2>
       <DeviceList onAlarms={() => setAlarms(true)} onFaces={() => dispatchFaces("open")} />
       <NotificationsButton onClick={() => setNotes(true)} />
+      <DataButton onClick={() => setData(true)} />
       {alarms && <AlarmDialog onClose={() => setAlarms(false)} />}
       {notes && <NotificationsDialog onClose={() => setNotes(false)} />}
+      {data && <DataDialog onClose={() => setData(false)} />}
       {faces.dialog && (
         <WatchfaceDialog
           notice={toast.message}

@@ -24,6 +24,7 @@ Sono, batimentos, passos, SpO2, treinos e mostradores customizados por Bluetooth
 - 🔔 **Alertas no Mac:** limites para batimentos, passos, sono, bateria e outros.
 - 📌 **Painel na barra de menus:** uma olhada sem abrir a janela.
 - 🎨 **Editor de mostradores:** desenhe e envie ao relógio (só no Redmi Watch 5 Lite).
+- 💾 **Backup e exportação:** um arquivo para restaurar depois e planilhas CSV para o Numbers ou o Excel.
 - 🔒 **Dados locais:** o histórico fica num banco SQLite no seu Mac. O app só acessa a internet se
   você escolher buscar a chave pela conta Xiaomi.
 
@@ -238,8 +239,20 @@ espera até 3 minutos na mesma conexão e, se nada chegar, desconecta e tenta de
 
 Só os arquivos dos últimos 7 dias são baixados; os mais antigos ficam no relógio. O que já foi
 baixado **fica no banco** e se acumula: o relógio não tem mais esses dados. **Desconectar** apaga só
-os logs de sessão. Para apagar o histórico, use **Remover** no painel do relógio. Ainda não há como
-exportar nem fazer backup pelo app.
+os logs de sessão. Para apagar o histórico, use **Remover** no painel do relógio.
+
+## Backup e exportação
+Em **Seus dados**, na barra lateral, os arquivos são salvos na pasta Downloads (o macOS pode pedir
+permissão):
+
+- **Fazer backup** grava um `.mibridge` com os arquivos originais do relógio, o que se leu deles, os
+  mostradores desenhados, os alarmes e as notificações. A chave do relógio não vai junto.
+- **Restaurar backup** junta o arquivo ao que já existe, sem apagar nem duplicar. Num Mac novo, o
+  histórico aparece depois que você adicionar o mesmo relógio.
+- **Exportar planilhas** grava CSVs de dias, sono, SpO2 e treinos. Elas não servem para restaurar.
+
+Esses arquivos têm dados de saúde sem criptografia, e o backup tem também o endereço Bluetooth do
+relógio: guarde-os com cuidado.
 
 ## Agradecimentos
 Um muito obrigado ao projeto [Gadgetbridge](https://codeberg.org/Freeyourgadget/Gadgetbridge).

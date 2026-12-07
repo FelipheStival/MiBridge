@@ -7,6 +7,9 @@
 - **Dados de saúde** (batimentos, sono, SpO2, passos): ficam só neste Mac, sem criptografia
   própria, no banco `mibridge.db` (e, para quem atualizou, nas cópias `atividade.importado-…`),
   listados em [ARCHITECTURE.md](ARCHITECTURE.md#dados-no-mac).
+- **Backups (`.mibridge`) e planilhas (CSV)** salvos em Downloads: dados de saúde sem
+  criptografia; o backup leva também o endereço Bluetooth do relógio. A chave não vai junto. **Remover**
+  não os apaga. Não os anexe a uma issue.
 - **Logs de sessão**: contêm os bytes trocados e os comandos decodificados, com número de série e
   medições. Revise antes de compartilhar.
 

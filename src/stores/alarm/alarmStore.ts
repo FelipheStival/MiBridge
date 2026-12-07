@@ -14,6 +14,7 @@ type AlarmStore = AlarmState & {
   fire: (events: AlarmEvent[]) => Promise<void>;
   saveRule: (rule: AlarmRule) => Promise<void>;
   deleteRule: (id: string) => Promise<void>;
+  merge: (rules: AlarmRule[], history: AlarmEvent[]) => Promise<number>;
   markRead: () => Promise<void>;
   clearHistory: () => Promise<void>;
 };
@@ -45,6 +46,18 @@ export const useAlarmStore = create<AlarmStore>()((set, get) => ({
   deleteRule: async (id) => {
     set({ rules: get().rules.filter((r) => r.id !== id) });
     await persist(get());
+  },
+  // de um backup: só entra o que não existe; devolve quantas regras são novas
+  merge: async (rules, history) => {
+    const state = get();
+    const newRules = rules.filter((r) => !state.rules.some((mine) => mine.id === r.id));
+    const newHistory = history.filter((h) => !state.history.some((mine) => mine.id === h.id));
+    set({
+      rules: [...state.rules, ...newRules],
+      history: [...state.history, ...newHistory].sort((a, b) => b.timestamp - a.timestamp).slice(0, HISTORY_LIMIT),
+    });
+    await persist(get());
+    return newRules.length;
   },
   markRead: async () => {
     set({ unread: 0 });

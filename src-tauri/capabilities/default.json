@@ -21,6 +21,9 @@
       "allow": [
         {
           "path": "$APPDATA/alarmes.json"
+        },
+        {
+          "path": "$DOWNLOAD/MiBridge-*"
         }
       ]
     },

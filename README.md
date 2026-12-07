@@ -26,6 +26,7 @@ Sleep, heart rate, steps, SpO2, workouts and custom watch faces over Bluetooth.<
 - 🔔 **Alerts on your Mac:** set limits for heart rate, steps, sleep, battery and more.
 - 📌 **Menu bar panel:** a quick look without opening the window.
 - 🎨 **Watch face editor:** design a face and send it to the watch (Redmi Watch 5 Lite only).
+- 💾 **Backup and export:** one backup file you can restore later, and CSV sheets for Numbers or Excel.
 - 🔒 **Local data:** your history stays in a SQLite database on your Mac. The app only goes online
   if you choose to fetch the watch key from your Xiaomi account.
 
@@ -62,8 +63,8 @@ connects to over Bluetooth Classic. Some data may not show up, because history f
 
 ## ⚠️ Before you connect
 MiBridge confirms each activity file to the watch after saving it, as Gadgetbridge does. **The
-watch then deletes that file, so Mi Fitness will not receive it.** There is no export or backup in
-the app yet.
+watch then deletes that file, so Mi Fitness will not receive it.** Your Mac may hold the only copy:
+use **Seus dados** (Your data) in the sidebar to back it up.
 
 ## Install
 1. Download the `.dmg` from [Releases](https://github.com/FelipheStival/MiBridge/releases/latest).

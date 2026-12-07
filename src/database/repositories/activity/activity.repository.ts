@@ -34,9 +34,19 @@ export class ActivityRepository {
 	}
 
 	/**
+	 * Junta dados já lidos (de um backup) pelas mesmas regras, sem o arquivo original.
+	 * O relógio já precisa estar no banco. Lê antes de escrever: chame pela `databaseQueue`.
+	 */
+	async mergeData(address: string, recordedAt: number, data: ActivityData) {
+		const watch_id = sql<number>`(select id from watches where address = ${address})`;
+		const [first, ...rest] = await this.derived(watch_id, { data, recordedAt });
+		if (first) await db.batch([first, ...rest]);
+	}
+
+	/**
 	 * Os comandos para o que se leu do arquivo, conforme o tipo dele.
 	 */
-	private async derived(watch_id: WatchId, { data, recordedAt }: ActivityFile): Promise<Statement[]> {
+	private async derived(watch_id: WatchId, { data, recordedAt }: Pick<ActivityFile, "data" | "recordedAt">): Promise<Statement[]> {
 		if (data.kind === "day") return this.day(watch_id, recordedAt, data);
 		if (data.kind === "sleep") return this.sleep(watch_id, data);
 		if (data.kind === "workout") return this.workout(watch_id, data);
