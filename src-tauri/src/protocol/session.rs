@@ -173,6 +173,15 @@ impl Session {
         Ok(self.drain())
     }
 
+    /// Gives up the upload in progress, if any, saying why.
+    pub fn abort_upload(&mut self, reason: &str, now: Instant) -> Vec<Output> {
+        if let Some(upload) = self.upload.as_mut() {
+            let steps = upload.abort(reason);
+            self.on_upload_steps(steps, now);
+        }
+        self.drain()
+    }
+
     /// Asks the watch which faces it has; the answer comes as `Output::Faces`.
     pub fn list_faces(&mut self, now: Instant) -> Result<Vec<Output>, String> {
         if !self.is_authenticated() || self.dead {

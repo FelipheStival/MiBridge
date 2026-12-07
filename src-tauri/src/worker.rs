@@ -26,6 +26,10 @@ pub enum BtEvent {
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How `native/bt.m` starts the message of a write that failed.
+const SEND_FAILED: &str = "Falha ao enviar dados";
+const FACE_NOT_SENT: &str = "Não consegui enviar o mostrador. O relógio pode estar sem espaço: apague um na aba “No relógio” e tente de novo.";
+
 /// While sleep or SpO2 are missing: the time disconnected between two attempts. Opening
 /// the channel again right after closing it has frozen the app (see ARCHITECTURE.md).
 const COLLECT_PAUSE: Duration = Duration::from_secs(30);
@@ -196,6 +200,20 @@ impl<H: Host> Worker<H> {
 
     fn status(&mut self, state: &'static str, error: Option<String>) {
         self.emit(UiEvent::Status { state, error });
+    }
+
+    /// A send that fails in the middle of an upload is what a watch with no room left does.
+    fn bt_error(&mut self, message: String) {
+        let uploading = self.link.as_ref().and_then(|l| l.session.as_ref()).is_some_and(Session::is_uploading);
+        if !uploading || !message.starts_with(SEND_FAILED) {
+            return self.close(Some(message));
+        }
+        // the code stays in the log, for whoever investigates
+        self.log(format!("Erro: {message}"));
+        let now = self.host.now();
+        let outputs = self.link.as_mut().and_then(|l| l.session.as_mut()).map(|s| s.abort_upload(FACE_NOT_SENT, now)).unwrap_or_default();
+        self.apply(outputs);
+        self.close(Some(FACE_NOT_SENT.into()));
     }
 
     fn close(&mut self, error: Option<String>) {
@@ -411,7 +429,7 @@ impl<H: Host> Worker<H> {
                         self.apply(outputs.unwrap_or_default());
                     }
                     BtEvent::Closed => self.close(Some("O relógio encerrou a conexão.".into())),
-                    BtEvent::Error(message) => self.close(Some(message)),
+                    BtEvent::Error(message) => self.bt_error(message),
                     BtEvent::Info(text) => self.log(text),
                     BtEvent::Found { .. } | BtEvent::ScanDone(_) => {}
                 }
@@ -911,6 +929,51 @@ mod tests {
         assert_eq!(w.host.files, [NIGHT.to_vec()]);
         assert!(confirm(&mut w, &NIGHT).is_err());
         assert!(acknowledged(&w).is_empty());
+    }
+
+    /// Conectado e com a busca de sono e SpO2 já encerrada: dá para enviar mostradores.
+    fn idle() -> Worker<Fake> {
+        let mut w = connected();
+        w.collecting = None;
+        w
+    }
+
+    /// O envio de um mostrador fictício, já aceito pelo worker.
+    fn sending_face() -> Worker<Fake> {
+        let mut bytes = vec![0; 0x250];
+        bytes[..4].copy_from_slice(&[0x5a, 0xa5, 0x34, 0x12]);
+        bytes[0x28..0x34].copy_from_slice(b"123456789012");
+        bytes[0x68..0x6c].copy_from_slice(b"Test");
+        let mut w = idle();
+        let (reply, answer) = channel();
+        w.handle(Msg::InstallFace { bytes, reply });
+        answer.recv().unwrap().unwrap();
+        w
+    }
+
+    fn failed_upload(w: &Worker<Fake>) -> Option<(String, String)> {
+        w.host.events.iter().find_map(|e| match e {
+            UiEvent::Upload { state: "failed", name, message, .. } => Some((name.clone(), message.clone().unwrap_or_default())),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_send_failure_during_an_upload_says_the_watch_may_be_full() {
+        let mut w = sending_face();
+        radio(&mut w, BtEvent::Error("Falha ao enviar dados (0xe00002e7)".into()));
+        let (name, message) = failed_upload(&w).expect("o envio deveria falhar");
+        assert_eq!(name, "Test");
+        assert!(message.contains("sem espaço"), "{message}");
+        assert_eq!(status(&w), ("disconnected", Some(message)));
+    }
+
+    #[test]
+    fn a_send_failure_outside_an_upload_keeps_its_own_message() {
+        let mut w = idle();
+        radio(&mut w, BtEvent::Error("Falha ao enviar dados (0xe00002e7)".into()));
+        assert_eq!(status(&w), ("disconnected", Some("Falha ao enviar dados (0xe00002e7)".into())));
+        assert!(failed_upload(&w).is_none());
     }
 
     #[test]
